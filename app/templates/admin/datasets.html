@@ -1,0 +1,88 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Dataset Management — ChainPulse SCM{% endblock %}
+{% block page_title %}Dataset Management &amp; Versioning{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <div class="col-lg-4">
+    <div class="card p-3">
+      <h2 class="h6 fw-bold mb-3">Upload New CSV Dataset</h2>
+      <form method="POST" enctype="multipart/form-data">
+        <input type="hidden" name="action" value="upload" />
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Dataset Name</label>
+          <input type="text" name="name" class="form-control" placeholder="e.g. Q4 Maritime Logistics" required />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Description</label>
+          <textarea name="description" class="form-control" rows="2"></textarea>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">CSV File</label>
+          <input type="file" name="file" accept=".csv" class="form-control" required />
+        </div>
+        <button type="submit" class="btn btn-primary w-100"><i class="bi bi-cloud-upload me-1"></i>Upload &amp; Anchor Hash</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-8">
+    <div class="card p-3">
+      <h2 class="h6 fw-bold mb-3">Registered Datasets</h2>
+      <div class="table-responsive">
+        <table class="table table-hover align-middle">
+          <thead>
+            <tr><th>Name</th><th>Versions</th><th>Rows / Cols</th><th>SHA-256 Hash</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            {% for d in datasets %}
+              {% set latest = d.versions.order_by(None).all()[-1] if d.versions.count() else None %}
+              <tr>
+                <td>
+                  <div class="fw-semibold">{{ d.name }}</div>
+                  <div class="small text-muted">{{ d.description or '' }}</div>
+                </td>
+                <td><span class="badge bg-secondary-subtle text-secondary">v{{ latest.version_no if latest else 0 }}</span></td>
+                <td class="small">{{ latest.rows if latest else 0 }} &times; {{ latest.cols if latest else 0 }}</td>
+                <td class="small"><code>{{ (latest.file_hash[:12] ~ '...') if latest else 'N/A' }}</code></td>
+                <td class="d-flex gap-1">
+                  <a href="{{ url_for('web.admin_datasets', preview=d.id) }}" class="btn btn-outline-primary btn-sm">Preview</a>
+                  <a href="{{ url_for('web.admin_dataset_download', ds_id=d.id) }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-download"></i></a>
+                  <form method="POST" onsubmit="return confirm('Delete this dataset?');">
+                    <input type="hidden" name="action" value="delete" />
+                    <input type="hidden" name="dataset_id" value="{{ d.id }}" />
+                    <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i></button>
+                  </form>
+                </td>
+              </tr>
+            {% else %}
+              <tr><td colspan="5" class="text-center text-muted py-4">No datasets uploaded yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if preview_data %}
+<div class="card p-3 mt-4">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <h3 class="h6 fw-bold mb-0">Dataset Preview (Top 15 Rows of {{ preview_data.dv.rows }})</h3>
+    <span class="badge bg-success-subtle text-success">Validated Schema</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped small mb-0">
+      <thead>
+        <tr>{% for col in preview_data.columns %}<th>{{ col }}</th>{% endfor %}</tr>
+      </thead>
+      <tbody>
+        {% for row in preview_data.rows %}
+        <tr>{% for col in preview_data.columns %}<td>{{ row[col] }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

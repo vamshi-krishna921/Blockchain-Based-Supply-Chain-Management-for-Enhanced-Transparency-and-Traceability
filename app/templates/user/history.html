@@ -1,0 +1,34 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Prediction History — ChainPulse SCM{% endblock %}
+{% block page_title %}Prediction History &amp; Export{% endblock %}
+
+{% block content %}
+<div class="card p-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="h6 fw-bold mb-0">Saved Predictions</h2>
+    <div class="d-flex gap-2">
+      <a href="{{ url_for('web.user_export_history', fmt='csv') }}" class="btn btn-outline-primary btn-sm"><i class="bi bi-filetype-csv me-1"></i>Download CSV</a>
+      <a href="{{ url_for('web.user_export_history', fmt='pdf') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-filetype-pdf me-1"></i>Download PDF</a>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle mb-0">
+      <thead><tr><th>ID</th><th>Predicted Class</th><th>Confidence</th><th>Input Summary</th><th>Data Type</th><th>Timestamp</th></tr></thead>
+      <tbody>
+        {% for r in rows %}
+        <tr>
+          <td>#{{ loop.index }}</td>
+          <td><span class="badge bg-primary-subtle text-primary">{{ r.predicted_class }}</span></td>
+          <td>{{ "%.1f%%"|format(r.confidence * 100) if r.confidence else "N/A" }}</td>
+          <td class="small text-muted"><code>{{ r.input_json|string|truncate(70) }}</code></td>
+          <td>{% if r.is_demo %}<span class="badge bg-warning-subtle text-warning">DEMO / SAMPLE DATA</span>{% else %}<span class="badge bg-success-subtle text-success">LIVE</span>{% endif %}</td>
+          <td class="small text-muted">{{ r.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-4">No prediction history yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

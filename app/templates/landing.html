@@ -1,0 +1,325 @@
+{% extends "base.html" %}
+{% block title %}ChainPulse SCM — Blockchain Supply Chain & ML Prediction Platform{% endblock %}
+
+{% block body %}
+<!-- Sticky Luxury Editorial Navbar -->
+<nav class="navbar navbar-expand-lg sticky-top site-navbar py-2">
+  <div class="container">
+    <a class="navbar-brand d-flex align-items-center gap-2 fw-bold" href="{{ url_for('web.index') }}">
+      <span class="d-inline-flex align-items-center justify-content-center rounded-3 text-white" style="width: 38px; height: 38px; background: var(--primary);">
+        <i class="bi bi-boxes fs-5"></i>
+      </span>
+      <span class="d-flex flex-column lh-1">
+        <span style="font-family: var(--font-heading); font-size: 1.2rem; color: var(--text);">ChainPulse SCM</span>
+        <span class="text-muted" style="font-size: 0.68rem; letter-spacing: 0.06em;">BLOCKCHAIN + ML INTELLIGENCE</span>
+      </span>
+    </a>
+
+    <div class="d-flex align-items-center gap-2 d-lg-none">
+      {% include "partials/theme_switcher.html" %}
+      <button class="btn btn-outline-primary btn-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#mobileNavDrawer" aria-label="Open Navigation">
+        <i class="bi bi-list fs-5"></i>
+      </button>
+    </div>
+
+    <div class="collapse navbar-collapse" id="mainNavbar">
+      <ul class="navbar-nav mx-auto align-items-lg-center gap-lg-1">
+        <li class="nav-item">
+          <a class="nav-link nav-link-animated active" href="#hero">Overview</a>
+        </li>
+        <li class="nav-item dropdown">
+          <a class="nav-link nav-link-animated dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+            Platform
+          </a>
+          <div class="dropdown-menu mega-dropdown">
+            <div class="row g-3">
+              <div class="col-md-6">
+                <div class="small text-muted fw-semibold text-uppercase mb-2">Supply Chain Layer</div>
+                <a class="dropdown-item rounded p-2 d-flex gap-2 align-items-start" href="#features">
+                  <i class="bi bi-link-45deg text-primary fs-5"></i>
+                  <div>
+                    <div class="fw-semibold">Product Traceability</div>
+                    <div class="small text-muted">On-chain registration & custody transfers</div>
+                  </div>
+                </a>
+                <a class="dropdown-item rounded p-2 d-flex gap-2 align-items-start" href="#architecture">
+                  <i class="bi bi-shield-check text-primary fs-5"></i>
+                  <div>
+                    <div class="fw-semibold">Immutable Audit Trail</div>
+                    <div class="small text-muted">SHA-256 artifact anchoring via Solidity</div>
+                  </div>
+                </a>
+              </div>
+              <div class="col-md-6">
+                <div class="small text-muted fw-semibold text-uppercase mb-2">ML Intelligence</div>
+                <a class="dropdown-item rounded p-2 d-flex gap-2 align-items-start" href="#workflow">
+                  <i class="bi bi-cpu text-primary fs-5"></i>
+                  <div>
+                    <div class="fw-semibold">7-Algorithm Training</div>
+                    <div class="small text-muted">XGBoost, LightGBM, RF, SVM & CV</div>
+                  </div>
+                </a>
+                <a class="dropdown-item rounded p-2 d-flex gap-2 align-items-start" href="#research">
+                  <i class="bi bi-bar-chart-line text-primary fs-5"></i>
+                  <div>
+                    <div class="fw-semibold">SHAP Explainability</div>
+                    <div class="small text-muted">Transparent feature attribution plots</div>
+                  </div>
+                </a>
+              </div>
+            </div>
+          </div>
+        </li>
+        <li class="nav-item"><a class="nav-link nav-link-animated" href="#features">Capabilities</a></li>
+        <li class="nav-item"><a class="nav-link nav-link-animated" href="#workflow">Workflow</a></li>
+        <li class="nav-item"><a class="nav-link nav-link-animated" href="#architecture">Architecture</a></li>
+      </ul>
+
+      <div class="d-flex align-items-center gap-2">
+        {% include "partials/theme_switcher.html" %}
+        {% if current_user %}
+          <a href="{{ url_for('web.admin_dashboard' if current_user.role == 'admin' else 'web.user_dashboard') }}" class="btn btn-primary btn-sm px-3">
+            <i class="bi bi-speedometer2 me-1"></i>Dashboard
+          </a>
+        {% else %}
+          <a href="{{ url_for('web.login') }}" class="btn btn-outline-primary btn-sm px-3">Sign In</a>
+          <a href="{{ url_for('web.register') }}" class="btn btn-primary btn-sm px-3">Get Started</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</nav>
+
+<!-- Dedicated Mobile Slide-out Drawer -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="mobileNavDrawer" aria-labelledby="mobileNavLabel" style="background: var(--surface); color: var(--text);">
+  <div class="offcanvas-header border-bottom" style="border-color: var(--border) !important;">
+    <h5 class="offcanvas-title" id="mobileNavLabel">ChainPulse SCM</h5>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body d-flex flex-column gap-3">
+    <a class="nav-link fw-semibold" href="#hero" data-bs-dismiss="offcanvas">Overview</a>
+    <a class="nav-link fw-semibold" href="#features" data-bs-dismiss="offcanvas">Capabilities</a>
+    <a class="nav-link fw-semibold" href="#workflow" data-bs-dismiss="offcanvas">How It Works</a>
+    <a class="nav-link fw-semibold" href="#architecture" data-bs-dismiss="offcanvas">Technology & Architecture</a>
+    <a class="nav-link fw-semibold" href="#research" data-bs-dismiss="offcanvas">Research Context</a>
+    <hr />
+    <a href="{{ url_for('web.login') }}" class="btn btn-outline-primary">Sign In / Demo Access</a>
+    <a href="{{ url_for('web.register') }}" class="btn btn-primary">Create User Account</a>
+  </div>
+</div>
+
+<!-- Hero Section -->
+<section id="hero" class="hero-section">
+  <div class="container">
+    <div class="row align-items-center g-5">
+      <div class="col-lg-6">
+        <span class="badge rounded-pill px-3 py-2 mb-3" style="background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary);">
+          <i class="bi bi-shield-lock me-1"></i> Systematic SCM Blockchain + ML Platform
+        </span>
+        <h1 class="display-4 fw-bold mb-3">
+          Decentralized Logistics &amp;
+          <span class="font-allura cursive-accent" style="font-size: 1.28em;">Verified Intelligence</span>
+        </h1>
+        <p class="lead text-muted mb-4">
+          A unified enterprise platform combining Ethereum smart-contract supply chain traceability with multi-algorithm machine learning delay-risk prediction, SHAP explainability, and immutable on-chain artifact anchoring.
+        </p>
+        <div class="d-flex flex-wrap gap-3 mb-4">
+          <a href="{{ url_for('web.login') }}" class="btn btn-primary btn-lg px-4">
+            <i class="bi bi-box-arrow-in-right me-2"></i>Launch Platform
+          </a>
+          <a href="#workflow" class="btn btn-outline-primary btn-lg px-4">
+            Explore Workflow
+          </a>
+        </div>
+        <div class="d-flex flex-wrap gap-4 pt-2 border-top" style="border-color: var(--border) !important;">
+          <div>
+            <div class="h4 fw-bold mb-0">{{ stats.datasets }}</div>
+            <div class="small text-muted">SCM Datasets</div>
+          </div>
+          <div>
+            <div class="h4 fw-bold mb-0">{{ stats.products }}</div>
+            <div class="small text-muted">Tracked Batches</div>
+          </div>
+          <div>
+            <div class="h4 fw-bold mb-0">{{ stats.models }}</div>
+            <div class="small text-muted">Trained Models</div>
+          </div>
+          <div>
+            <div class="h4 fw-bold mb-0">{{ stats.predictions }}</div>
+            <div class="small text-muted">Predictions Logged</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-lg-6">
+        <div class="card p-4 shadow-lg border-0">
+          <div class="d-flex justify-content-between align-items-center mb-3">
+            <span class="fw-semibold"><i class="bi bi-diagram-3 me-2 text-primary"></i>Unified Architecture Preview</span>
+            <span class="badge bg-success-subtle text-success">Live System</span>
+          </div>
+          <div class="p-3 rounded-3 mb-3" style="background: var(--surface-alt); border: 1px solid var(--border);">
+            <div class="small text-muted mb-1">Smart Contract Layer (`SupplyChain.sol`)</div>
+            <div class="fw-semibold">Product Registration &rarr; Custody Transfer &rarr; Artifact Hash Anchor</div>
+          </div>
+          <div class="p-3 rounded-3 mb-3" style="background: var(--surface-alt); border: 1px solid var(--border);">
+            <div class="small text-muted mb-1">ML Pipeline (`scikit-learn` / `XGBoost` / `LightGBM` / `SHAP`)</div>
+            <div class="fw-semibold">Preprocessing &rarr; 7-Model CV Training &rarr; Delay Risk Inference</div>
+          </div>
+          <div class="p-3 rounded-3" style="background: var(--surface-alt); border: 1px solid var(--border);">
+            <div class="small text-muted mb-1">Governance &amp; RBAC</div>
+            <div class="fw-semibold">Admin &amp; User Portals &bull; Audit Logs &bull; 9 Adaptive UI Themes</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Problem & Solution -->
+<section class="py-5">
+  <div class="container">
+    <div class="row g-4 align-items-center">
+      <div class="col-lg-5">
+        <div class="font-dancing cursive-accent fs-2 mb-1">Think Resilient</div>
+        <h2 class="h1 fw-bold mb-3">Bridging Trust &amp; Predictive Foresight in Global Logistics</h2>
+        <p class="text-muted">
+          Modern supply chains suffer from fragmented custody records, opaque customs delays, and unverified analytical models. ChainPulse SCM anchors dataset and model SHA-256 hashes onto a Solidity ledger while empowering operators with real-time risk classification.
+        </p>
+      </div>
+      <div class="col-lg-7">
+        <div class="row g-3">
+          <div class="col-md-6">
+            <div class="card h-100 p-4">
+              <i class="bi bi-exclamation-triangle fs-3 text-warning mb-2"></i>
+              <h3 class="h5 fw-bold">Supply Chain Opacity</h3>
+              <p class="small text-muted mb-0">Disconnected ERP logs allow tampering and slow dispute resolution across multi-tier carriers and ports.</p>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <div class="card h-100 p-4">
+              <i class="bi bi-shield-check fs-3 text-success mb-2"></i>
+              <h3 class="h5 fw-bold">On-Chain Provenance</h3>
+              <p class="small text-muted mb-0">Every product batch, ownership transfer, dataset version, and ML model artifact is cryptographically verifiable.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Key Features -->
+<section id="features" class="py-5" style="background: var(--surface-alt);">
+  <div class="container">
+    <div class="text-center mb-5">
+      <div class="font-great-vibes cursive-accent fs-1">Innovation &amp; Research</div>
+      <h2 class="h1 fw-bold">Core Platform Capabilities</h2>
+      <p class="text-muted mx-auto" style="max-width: 640px;">End-to-end capabilities spanning decentralized logistics traceability and production machine learning workflows.</p>
+    </div>
+    <div class="row g-4">
+      {% set features = [
+        ('bi-boxes', 'Blockchain Traceability', 'Register products, execute ownership transfers, and inspect immutable custody history via SupplyChain.sol.'),
+        ('bi-database-check', 'Versioned SCM Datasets', 'Three pre-validated logistics datasets (2,000 / 1,800 / 1,500 records) plus custom CSV upload and preview.'),
+        ('bi-sliders', 'Automated Preprocessing', 'Configurable missing-value imputation, duplicate removal, standard scaling, and one-hot encoding.'),
+        ('bi-cpu', '7-Algorithm ML Training', 'Train Logistic Regression, Decision Tree, Random Forest, Gradient Boosting, SVM, XGBoost, and LightGBM.'),
+        ('bi-graph-up-arrow', 'Evaluation & Plots', 'Accuracy, Precision, Recall, F1, ROC-AUC, Confusion Matrices, ROC & PR curves, and cross-validation.'),
+        ('bi-lightbulb', 'SHAP Explainable AI', 'Inspect global feature attributions and top risk drivers for every trained supply chain model.')
+      ] %}
+      {% for icon, title, desc in features %}
+      <div class="col-md-6 col-lg-4">
+        <div class="card h-100 p-4">
+          <div class="d-inline-flex align-items-center justify-content-center rounded-3 mb-3 text-white" style="width: 44px; height: 44px; background: var(--primary);">
+            <i class="bi {{ icon }} fs-5"></i>
+          </div>
+          <h3 class="h5 fw-bold">{{ title }}</h3>
+          <p class="small text-muted mb-0">{{ desc }}</p>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<!-- How It Works -->
+<section id="workflow" class="py-5">
+  <div class="container">
+    <div class="text-center mb-5">
+      <div class="font-ballet cursive-accent fs-1">Beyond Tomorrow</div>
+      <h2 class="h1 fw-bold">How the Unified Workflow Operates</h2>
+    </div>
+    <div class="row g-4">
+      <div class="col-md-3">
+        <div class="card h-100 p-4 text-center">
+          <div class="fw-bold text-primary mb-2">STEP 01</div>
+          <h3 class="h5 fw-bold">Ingest &amp; Anchor</h3>
+          <p class="small text-muted mb-0">Upload or select SCM datasets; SHA-256 hashes are anchored on-chain.</p>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card h-100 p-4 text-center">
+          <div class="fw-bold text-primary mb-2">STEP 02</div>
+          <h3 class="h5 fw-bold">Preprocess &amp; Train</h3>
+          <p class="small text-muted mb-0">Configure cleaning pipelines and train multiple classifiers with CV &amp; tuning.</p>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card h-100 p-4 text-center">
+          <div class="fw-bold text-primary mb-2">STEP 03</div>
+          <h3 class="h5 fw-bold">Compare &amp; Deploy</h3>
+          <p class="small text-muted mb-0">Evaluate confusion matrices &amp; ROC curves, then activate the best model.</p>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card h-100 p-4 text-center">
+          <div class="fw-bold text-primary mb-2">STEP 04</div>
+          <h3 class="h5 fw-bold">Predict &amp; Trace</h3>
+          <p class="small text-muted mb-0">Run single/bulk delay-risk predictions, inspect SHAP, and track cargo custody.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Research Quotation & Architecture -->
+<section id="architecture" class="py-5" style="background: var(--surface-alt);">
+  <div class="container">
+    <div id="research" class="card p-4 p-lg-5 text-center mb-4">
+      <div class="font-pinyon cursive-accent fs-1 mb-2">A New Perspective</div>
+      <blockquote class="blockquote mb-2">
+        <p class="fs-5 fst-italic mb-0">
+          "Integrating immutable distributed ledgers with explainable machine learning transforms supply chain management from reactive tracking into verifiable predictive governance."
+        </p>
+      </blockquote>
+      <div class="small text-muted">Systematic Review Implementation — Logistics &amp; Supply Chain Management</div>
+    </div>
+
+    <div class="row g-3 text-center">
+      <div class="col-6 col-md-3"><div class="card p-3 fw-semibold">Flask 3 + SQLAlchemy</div></div>
+      <div class="col-6 col-md-3"><div class="card p-3 fw-semibold">Solidity 0.8.20 + Web3</div></div>
+      <div class="col-6 col-md-3"><div class="card p-3 fw-semibold">XGBoost + LightGBM + SHAP</div></div>
+      <div class="col-6 col-md-3"><div class="card p-3 fw-semibold">Bootstrap 5.3 + 9 Themes</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- Final CTA & Editorial Signature Footer -->
+<footer class="py-5 border-top" style="border-color: var(--border) !important;">
+  <div class="container">
+    <div class="row align-items-center g-4">
+      <div class="col-md-7">
+        <h3 class="h4 fw-bold mb-1">Ready to explore the Admin &amp; User Dashboards?</h3>
+        <p class="text-muted small mb-0">Sign in with the preconfigured demo accounts or register a new user account.</p>
+      </div>
+      <div class="col-md-5 text-md-end">
+        <a href="{{ url_for('web.login') }}" class="btn btn-primary me-2">Open Demo Login</a>
+        <a href="{{ url_for('web.register') }}" class="btn btn-outline-primary">Register</a>
+      </div>
+    </div>
+    <hr class="my-4" style="border-color: var(--border) !important;" />
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+      <div class="small text-muted">&copy; 2026 ChainPulse SCM Platform. Unified Blockchain &amp; ML Supply Chain System.</div>
+      <div class="font-brittany cursive-accent fs-3">Crafted for Trust</div>
+    </div>
+  </div>
+</footer>
+{% endblock %}

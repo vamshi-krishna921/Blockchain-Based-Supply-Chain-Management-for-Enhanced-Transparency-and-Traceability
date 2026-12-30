@@ -1,0 +1,48 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Training &amp; Testing Datasets — ChainPulse SCM{% endblock %}
+{% block page_title %}Training &amp; Testing Dataset Management (80/20 Stratified Split){% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <form method="GET" class="row g-2 align-items-center">
+    <div class="col-auto"><label class="small fw-semibold">Select Dataset Version:</label></div>
+    <div class="col-md-5">
+      <select name="dv_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for v in versions %}
+          <option value="{{ v.id }}" {% if split_info and split_info.dv.id == v.id %}selected{% endif %}>
+            {{ v.dataset.name }} (v{{ v.version_no }} — {{ v.rows }} rows)
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+  </form>
+</div>
+
+{% if split_info %}
+<div class="row g-3 mb-4">
+  <div class="col-md-4"><div class="card p-3"><div class="small text-muted">Total Records</div><div class="h3 fw-bold mb-0">{{ split_info.total }}</div></div></div>
+  <div class="col-md-4"><div class="card p-3"><div class="small text-muted">Training Dataset (80%)</div><div class="h3 fw-bold text-primary mb-0">{{ split_info.train_count }}</div></div></div>
+  <div class="col-md-4"><div class="card p-3"><div class="small text-muted">Testing Dataset (20%)</div><div class="h3 fw-bold text-success mb-0">{{ split_info.test_count }}</div></div></div>
+</div>
+
+<div class="card p-3 mb-4">
+  <h2 class="h6 fw-bold mb-2">Training Dataset Sample</h2>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped small mb-0">
+      <thead><tr>{% for c in split_info.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for r in split_info.train_preview %}<tr>{% for c in split_info.columns %}<td>{{ r[c] }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-2">Testing Dataset Sample</h2>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped small mb-0">
+      <thead><tr>{% for c in split_info.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for r in split_info.test_preview %}<tr>{% for c in split_info.columns %}<td>{{ r[c] }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

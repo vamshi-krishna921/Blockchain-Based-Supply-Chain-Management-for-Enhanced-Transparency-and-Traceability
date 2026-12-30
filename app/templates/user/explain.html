@@ -1,0 +1,49 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Explainable AI (SHAP) — ChainPulse SCM{% endblock %}
+{% block page_title %}Explainable AI — SHAP Feature Attribution{% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <form method="GET" class="row g-2 align-items-center">
+    <div class="col-auto"><label class="small fw-semibold">Select Model:</label></div>
+    <div class="col-md-5">
+      <select name="model_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for m in models %}
+          <option value="{{ m.id }}" {% if selected_model and selected_model.id == m.id %}selected{% endif %}>{{ m.name }} ({{ m.algorithm }})</option>
+        {% endfor %}
+      </select>
+    </div>
+  </form>
+</div>
+
+{% if shap_data and selected_model %}
+<div class="row g-4">
+  <div class="col-lg-7">
+    <div class="card p-3">
+      <h2 class="h6 fw-bold mb-3">SHAP Summary Plot</h2>
+      <img src="{{ url_for('web.serve_shap_plot', mid=selected_model.id) }}" class="img-fluid rounded" alt="SHAP Summary Plot" />
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card p-3">
+      <h2 class="h6 fw-bold mb-3">Top Feature Attributions</h2>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>Feature</th><th>Mean |SHAP|</th></tr></thead>
+          <tbody>
+            {% for fname, fval in shap_data.top_features.items() %}
+            <tr>
+              <td class="small"><code>{{ fname }}</code></td>
+              <td>{{ "%.4f"|format(fval) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% else %}
+<div class="card p-5 text-center text-muted">Train a model first to view SHAP explainability results.</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,103 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Supply Chain Ledger — ChainPulse SCM{% endblock %}
+{% block page_title %}Blockchain Supply Chain Ledger{% endblock %}
+
+{% block content %}
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-3">Register New Product Batch</h2>
+      <form method="POST">
+        <input type="hidden" name="action" value="register" />
+        <div class="row g-2">
+          <div class="col-md-6"><input type="text" name="serial" class="form-control form-control-sm" placeholder="Serial (e.g. SCM-2026-009)" required /></div>
+          <div class="col-md-6"><input type="text" name="category" class="form-control form-control-sm" placeholder="Category" value="Cold-Chain Pharma" /></div>
+          <div class="col-md-6"><input type="text" name="origin" class="form-control form-control-sm" placeholder="Origin" value="Shanghai Port" /></div>
+          <div class="col-md-6"><input type="text" name="destination" class="form-control form-control-sm" placeholder="Destination" value="Rotterdam Hub" /></div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm mt-3">Register &amp; Anchor On-Chain</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-3">Admin Override / Update Tracking Details</h2>
+      <form method="POST">
+        <input type="hidden" name="action" value="transfer" />
+        <div class="row g-2">
+          <div class="col-md-4">
+            <select name="serial" class="form-select form-select-sm" required>
+              {% for p in products %}<option value="{{ p.serial }}">{{ p.serial }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-md-4"><input type="text" name="new_owner" class="form-control form-control-sm" placeholder="New Owner / Hub" required /></div>
+          <div class="col-md-4">
+            <select name="status" class="form-select form-select-sm">
+              <option>In Transit</option><option>Customs Cleared</option><option>Delivered</option><option>Delayed</option>
+            </select>
+          </div>
+          <div class="col-md-6"><input type="text" name="origin" class="form-control form-control-sm" placeholder="Updated Origin (optional)" /></div>
+          <div class="col-md-6"><input type="text" name="destination" class="form-control form-control-sm" placeholder="Updated Destination (optional)" /></div>
+          <div class="col-12">
+            <input type="text" name="reason" class="form-control form-control-sm" placeholder="Reason for change (required — visible to Receiver)" required />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-outline-primary btn-sm mt-3">Execute Admin Update</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="card p-3 mb-4">
+  <h2 class="h6 fw-bold mb-3">Tracked Products</h2>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle">
+      <thead><tr><th>Serial</th><th>Sender &rarr; Receiver</th><th>Status</th><th>Current Owner</th><th>Audit Status &amp; Reason</th><th>Metadata Hash</th><th>Tx Hash</th></tr></thead>
+      <tbody>
+        {% for p in products %}
+        <tr>
+          <td class="fw-semibold">{{ p.serial }}</td>
+          <td class="small">{{ p.sender_username or '—' }} &rarr; {{ p.receiver_username or p.current_owner }}</td>
+          <td><span class="badge bg-primary-subtle text-primary">{{ p.status }}</span></td>
+          <td>{{ p.current_owner }}</td>
+          <td class="small">
+            {% if p.admin_modified %}
+              <span class="badge bg-warning-subtle text-warning">Modified by Admin</span>
+              <div class="text-muted">{{ p.admin_change_reason }}</div>
+            {% else %}
+              <span class="badge bg-success-subtle text-success">Immutable</span>
+            {% endif %}
+          </td>
+          <td><code class="small">{{ p.metadata_hash[:14] }}...</code></td>
+          <td><code class="small">{{ p.tx_hash[:16] if p.tx_hash else 'N/A' }}...</code></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Recent On-Chain Events</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Event</th><th>Role</th><th>Serial</th><th>From</th><th>To</th><th>Reason</th><th>Tx Hash</th><th>Time</th></tr></thead>
+      <tbody>
+        {% for e in events %}
+        <tr>
+          <td><span class="badge {% if e.event_type == 'AdminOverride' %}bg-warning-subtle text-warning{% else %}bg-success-subtle text-success{% endif %}">{{ e.event_type }}</span></td>
+          <td class="small">{{ e.actor_role or 'system' }}</td>
+          <td>{{ e.serial }}</td>
+          <td class="small">{{ e.from_address }}</td>
+          <td class="small">{{ e.to_address }}</td>
+          <td class="small text-muted">{{ e.reason or '—' }}</td>
+          <td><code class="small">{{ e.tx_hash[:14] }}...</code></td>
+          <td class="small text-muted">{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

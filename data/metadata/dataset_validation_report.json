@@ -1,0 +1,72 @@
+{
+  "generated_at": "2026-12-23T17:15:15.308009+00:00",
+  "overall_status": "PASSED",
+  "datasets": [
+    {
+      "dataset": "SCM Primary Global Logistics Dataset",
+      "rows": 2000,
+      "columns": 16,
+      "duplicate_rows": 0,
+      "missing_values": 0,
+      "class_distribution": {
+        "On-Time": 1080,
+        "Delayed": 600,
+        "Critical Risk": 320
+      },
+      "checks": {
+        "exact_row_count": true,
+        "no_duplicate_rows": true,
+        "unique_shipment_ids": true,
+        "no_missing_values": true,
+        "valid_distance_range": true,
+        "valid_risk_indices": true,
+        "all_target_classes_present": true
+      },
+      "status": "PASSED"
+    },
+    {
+      "dataset": "SCM Cold-Chain & High-Value Freight Dataset",
+      "rows": 1800,
+      "columns": 16,
+      "duplicate_rows": 0,
+      "missing_values": 0,
+      "class_distribution": {
+        "On-Time": 972,
+        "Delayed": 540,
+        "Critical Risk": 288
+      },
+      "checks": {
+        "exact_row_count": true,
+        "no_duplicate_rows": true,
+        "unique_shipment_ids": true,
+        "no_missing_values": true,
+        "valid_distance_range": true,
+        "valid_risk_indices": true,
+        "all_target_classes_present": true
+      },
+      "status": "PASSED"
+    },
+    {
+      "dataset": "SCM Cross-Border Port Congestion Extended Dataset",
+      "rows": 1500,
+      "columns": 16,
+      "duplicate_rows": 0,
+      "missing_values": 0,
+      "class_distribution": {
+        "On-Time": 810,
+        "Delayed": 450,
+        "Critical Risk": 240
+      },
+      "checks": {
+        "exact_row_count": true,
+        "no_duplicate_rows": true,
+        "unique_shipment_ids": true,
+        "no_missing_values": true,
+        "valid_distance_range": true,
+        "valid_risk_indices": true,
+        "all_target_classes_present": true
+      },
+      "status": "PASSED"
+    }
+  ]
+}

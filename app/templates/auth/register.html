@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Register — ChainPulse SCM{% endblock %}
+{% block body %}
+<div class="min-vh-100 d-flex flex-column">
+  <nav class="navbar site-navbar py-2">
+    <div class="container">
+      <a class="navbar-brand fw-bold" href="{{ url_for('web.index') }}"><i class="bi bi-boxes text-primary me-2"></i>ChainPulse SCM</a>
+      <div class="d-flex align-items-center gap-2">
+        {% include "partials/theme_switcher.html" %}
+        <a href="{{ url_for('web.login') }}" class="btn btn-outline-primary btn-sm">Sign In</a>
+      </div>
+    </div>
+  </nav>
+  <div class="container my-auto py-5" style="max-width: 480px;">
+    <div class="card p-4 shadow-sm">
+      <h1 class="h3 fw-bold mb-1">Create Account</h1>
+      <p class="small text-muted mb-4">Register as a Supply Chain &amp; ML Prediction User.</p>
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for cat, msg in messages %}
+          <div class="alert alert-{{ cat }} small">{{ msg }}</div>
+        {% endfor %}
+      {% endwith %}
+      <form method="POST">
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Username</label>
+          <input type="text" name="username" class="form-control" required />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Email</label>
+          <input type="email" name="email" class="form-control" required />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Mobile</label>
+          <input type="text" name="mobile" class="form-control" placeholder="+1 555 0100" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Account Role</label>
+          <select name="role" class="form-select" required>
+            <option value="sender">Sender (Create &amp; Lock Shipments On-Chain)</option>
+            <option value="receiver">Receiver (Track Shipments &amp; Verify Audit Trail)</option>
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Password (min 6 chars)</label>
+          <input type="password" name="password" class="form-control" minlength="6" required />
+        </div>
+        <button type="submit" class="btn btn-primary w-100 py-2 fw-semibold">Register</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

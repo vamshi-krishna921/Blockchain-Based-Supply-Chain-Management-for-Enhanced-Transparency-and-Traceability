@@ -1,0 +1,156 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Predict Delay Risk — ChainPulse SCM{% endblock %}
+{% block page_title %}Supply Chain Delay Risk Prediction{% endblock %}
+
+{% block content %}
+{% if not models %}
+<div class="alert alert-warning">No trained models are currently available. Please ask an Admin to train and activate a model first.</div>
+{% endif %}
+
+{% if result %}
+<div class="card p-4 mb-4 border-primary">
+  <div class="d-flex justify-content-between align-items-center">
+    <div>
+      <div class="small text-muted">Latest Prediction Result (#{{ result.id }})</div>
+      <div class="h3 fw-bold mb-0">{{ result.predicted_class }}</div>
+    </div>
+    <div class="text-end">
+      <div class="small text-muted">Model Confidence</div>
+      <div class="h3 fw-bold text-primary mb-0">{{ "%.1f%%"|format(result.confidence * 100) if result.confidence else "N/A" }}</div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+{% if batch_id %}
+<div class="alert alert-success d-flex justify-content-between align-items-center">
+  <span>Bulk prediction batch <code>{{ batch_id[:12] }}</code> completed!</span>
+  <a href="{{ url_for('web.user_history') }}" class="btn btn-sm btn-success">View History</a>
+</div>
+{% endif %}
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="card p-4">
+      <h2 class="h6 fw-bold mb-3">Single Shipment Prediction</h2>
+      <form method="POST">
+        <input type="hidden" name="mode" value="single" />
+        <div class="row g-3">
+          <div class="col-md-12">
+            <label class="form-label small fw-semibold">Select Trained Model</label>
+            <select name="model_id" class="form-select" required>
+              {% for m in models %}
+                <option value="{{ m.id }}" {% if form_data and form_data.get('model_id')|string == m.id|string %}selected{% elif not form_data and m.status == 'active' %}selected{% endif %}>{{ m.name }} ({{ m.algorithm }}) [{{ m.status }}]</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small fw-semibold">Origin Region</label>
+            <select name="origin_region" class="form-select">
+              {% set val = form_data.get('origin_region', 'Asia-Pacific') if form_data else 'Asia-Pacific' %}
+              {% for opt in ['Asia-Pacific', 'Europe', 'North America', 'Latin America', 'Middle East'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small fw-semibold">Destination Region</label>
+            <select name="destination_region" class="form-select">
+              {% set val = form_data.get('destination_region', 'Europe') if form_data else 'Europe' %}
+              {% for opt in ['Europe', 'North America', 'Asia-Pacific', 'Latin America', 'Middle East'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small fw-semibold">Transport Mode</label>
+            <select name="transport_mode" class="form-select">
+              {% set val = form_data.get('transport_mode', 'Sea Freight') if form_data else 'Sea Freight' %}
+              {% for opt in ['Sea Freight', 'Air Freight', 'Road', 'Rail', 'Multimodal'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small fw-semibold">Carrier Tier</label>
+            <select name="carrier_tier" class="form-select">
+              {% set val = form_data.get('carrier_tier', 'Tier 1') if form_data else 'Tier 1' %}
+              {% for opt in ['Tier 1', 'Tier 2', 'Tier 3'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small fw-semibold">Blockchain Verified</label>
+            <select name="blockchain_verified" class="form-select">
+              {% set val = form_data.get('blockchain_verified', 'Yes') if form_data else 'Yes' %}
+              {% for opt in ['Yes', 'No'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small fw-semibold">Smart Contract SLA</label>
+            <select name="smart_contract_sla" class="form-select">
+              {% set val = form_data.get('smart_contract_sla', 'Yes') if form_data else 'Yes' %}
+              {% for opt in ['Yes', 'No'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small fw-semibold">Temp Controlled</label>
+            <select name="temperature_controlled" class="form-select">
+              {% set val = form_data.get('temperature_controlled', 'No') if form_data else 'No' %}
+              {% for opt in ['No', 'Yes'] %}
+                <option {% if val == opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-3"><label class="form-label small fw-semibold">Distance (km, optional)</label><input type="number" step="0.1" name="distance_km" class="form-control" placeholder="Auto (by region)" value="{{ form_data.get('distance_km', '') if form_data else '' }}" /></div>
+          <div class="col-md-3"><label class="form-label small fw-semibold">Weight (kg)</label><input type="number" step="0.1" name="cargo_weight_kg" class="form-control" value="{{ form_data.get('cargo_weight_kg', '2400') if form_data else '2400' }}" required /></div>
+          <div class="col-md-3">
+            <label class="form-label small fw-semibold">Value (USD / INR / Euro)</label>
+            <div class="input-group">
+              <input type="number" step="0.1" name="cargo_value_usd" class="form-control" value="{{ form_data.get('cargo_value_usd', '65000') if form_data else '65000' }}" required />
+              {% set cur = form_data.get('cargo_value_currency', 'USD') if form_data else 'USD' %}
+              <select name="cargo_value_currency" class="form-select" style="max-width: 90px;" aria-label="Currency">
+                <option value="USD" {% if cur == 'USD' %}selected{% endif %}>USD</option>
+                <option value="INR" {% if cur == 'INR' %}selected{% endif %}>INR</option>
+                <option value="EUR" {% if cur == 'EUR' %}selected{% endif %}>Euro</option>
+              </select>
+            </div>
+          </div>
+          <div class="col-md-3"><label class="form-label small fw-semibold">Customs (hrs)</label><input type="number" step="0.1" name="customs_clearance_hours" class="form-control" value="{{ form_data.get('customs_clearance_hours', '18') if form_data else '18' }}" required /></div>
+          <div class="col-md-4"><label class="form-label small fw-semibold">Weather Risk (0-10)</label><input type="number" step="0.1" min="0" max="10" name="weather_risk_index" class="form-control" value="{{ form_data.get('weather_risk_index', '4.2') if form_data else '4.2' }}" required /></div>
+          <div class="col-md-4"><label class="form-label small fw-semibold">Port Congestion (0-10)</label><input type="number" step="0.1" min="0" max="10" name="port_congestion_index" class="form-control" value="{{ form_data.get('port_congestion_index', '5.5') if form_data else '5.5' }}" required /></div>
+          <div class="col-md-4"><label class="form-label small fw-semibold">Lead Time (days)</label><input type="number" min="1" max="60" name="lead_time_days" class="form-control" value="{{ form_data.get('lead_time_days', '16') if form_data else '16' }}" required /></div>
+        </div>
+        <button type="submit" class="btn btn-primary mt-4" {% if not models %}disabled{% endif %}>
+          <i class="bi bi-cpu me-1"></i>Run Prediction
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card p-4">
+      <h2 class="h6 fw-bold mb-3">Bulk CSV Prediction</h2>
+      <form method="POST" enctype="multipart/form-data">
+        <input type="hidden" name="mode" value="bulk" />
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Model</label>
+          <select name="model_id" class="form-select" required>
+            {% for m in models %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Upload CSV File</label>
+          <input type="file" name="file" accept=".csv" class="form-control" required />
+        </div>
+        <button type="submit" class="btn btn-outline-primary w-100" {% if not models %}disabled{% endif %}>Run Bulk Inference</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

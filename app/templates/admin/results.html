@@ -1,0 +1,68 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Results &amp; Graphs — ChainPulse SCM{% endblock %}
+{% block page_title %}Results, Metrics &amp; Graphical Analysis{% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <form method="GET" class="row g-2 align-items-center">
+    <div class="col-auto"><label class="small fw-semibold">Select Model:</label></div>
+    <div class="col-md-5">
+      <select name="model_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for mv, m in rows %}
+          <option value="{{ mv.id }}" {% if selected and selected[0].id == mv.id %}selected{% endif %}>
+            {{ mv.name }} ({{ mv.algorithm }}) — Acc: {{ "%.2f%%"|format(m.accuracy * 100) }}
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+  </form>
+</div>
+
+{% if selected %}
+{% set mv, m = selected %}
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">Accuracy</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.accuracy * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">Precision</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.precision * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">Recall</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.recall * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">F1-Score</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.f1 * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">ROC-AUC</div><div class="h4 fw-bold">{{ "%.3f"|format(m.roc_auc) if m.roc_auc else "N/A" }}</div></div></div>
+</div>
+
+<div class="row g-4 mb-4">
+  {% for pname, ptitle in [('confusion_matrix', 'Confusion Matrix'), ('metrics', 'Metrics Comparison'), ('roc', 'ROC Curve'), ('pr', 'Precision-Recall Curve')] %}
+    {% if m.plot_paths and m.plot_paths.get(pname) %}
+    <div class="col-md-6">
+      <div class="card p-3">
+        <h3 class="h6 fw-bold mb-2">{{ ptitle }}</h3>
+        <img src="{{ url_for('web.serve_plot', mid=mv.id, plot_name=pname) }}" class="img-fluid rounded" alt="{{ ptitle }}" />
+      </div>
+    </div>
+    {% endif %}
+  {% endfor %}
+</div>
+
+<div class="card p-3">
+  <h3 class="h6 fw-bold mb-3">Classification Report</h3>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle">
+      <thead><tr><th>Class / Avg</th><th>Precision</th><th>Recall</th><th>F1-Score</th><th>Support</th></tr></thead>
+      <tbody>
+        {% for cls_name, vals in m.classification_report.items() %}
+          {% if vals is mapping %}
+          <tr>
+            <td class="fw-semibold">{{ cls_name }}</td>
+            <td>{{ "%.3f"|format(vals.precision) }}</td>
+            <td>{{ "%.3f"|format(vals.recall) }}</td>
+            <td>{{ "%.3f"|format(vals['f1-score']) }}</td>
+            <td>{{ vals.support|int }}</td>
+          </tr>
+          {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="card p-5 text-center text-muted">No model results available yet. Train a model first.</div>
+{% endif %}
+{% endblock %}

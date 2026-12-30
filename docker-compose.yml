@@ -1,0 +1,44 @@
+version: "3.9"
+services:
+  ganache:
+    image: trufflesuite/ganache:latest
+    ports: ["8545:8545"]
+    command: --wallet.deterministic --chain.chainId 1337
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: master
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    ports: ["5432:5432"]
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+
+  web:
+    build: .
+    command: gunicorn -w 2 -b 0.0.0.0:8000 wsgi:app
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://app:app@db:5432/master
+      REDIS_URL: redis://redis:6379/0
+      WEB3_PROVIDER_URI: http://ganache:8545
+    depends_on: [db, redis, ganache]
+    ports: ["8000:8000"]
+    volumes: ["./data:/app/data", "./contracts:/app/contracts"]
+
+  worker:
+    build: .
+    command: celery -A app.tasks.celery_app.celery worker -l info -c 2
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://app:app@db:5432/master
+      REDIS_URL: redis://redis:6379/0
+    depends_on: [db, redis]
+    volumes: ["./data:/app/data", "./contracts:/app/contracts"]
+
+volumes:
+  pgdata:

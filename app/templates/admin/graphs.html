@@ -1,0 +1,223 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Graphical Analysis (10 Interactive Charts) — ChainPulse SCM{% endblock %}
+{% block page_title %}Graphical Analysis — 10 Interactive Chart &amp; Statistics Types{% endblock %}
+
+{% block content %}
+<div class="row g-4 mb-4">
+  <!-- 1. Grouped Bar Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">1. Grouped Bar — Accuracy, Precision, Recall &amp; F1</h2>
+      <canvas id="chartGroupedBar" height="170"></canvas>
+    </div>
+  </div>
+  <!-- 2. Line Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">2. Line Chart — Cross-Validation Fold Accuracy</h2>
+      <canvas id="chartLineCV" height="170"></canvas>
+    </div>
+  </div>
+  <!-- 3. Radar Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">3. Radar Chart — Multi-Metric Model Profile</h2>
+      <canvas id="chartRadar" height="190"></canvas>
+    </div>
+  </div>
+  <!-- 4. Doughnut Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">4. Doughnut Chart — Delay Risk Class Distribution</h2>
+      <canvas id="chartDoughnut" height="190"></canvas>
+    </div>
+  </div>
+  <!-- 5. Pie Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">5. Pie Chart — SCM Transport Mode Breakdown</h2>
+      <canvas id="chartPie" height="190"></canvas>
+    </div>
+  </div>
+  <!-- 6. Polar Area Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">6. Polar Area Chart — Blockchain Verification Share</h2>
+      <canvas id="chartPolar" height="190"></canvas>
+    </div>
+  </div>
+  <!-- 7. Horizontal Bar Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">7. Horizontal Bar — F1-Score Ranking</h2>
+      <canvas id="chartHBar" height="170"></canvas>
+    </div>
+  </div>
+  <!-- 8. Stacked Bar Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">8. Stacked Bar — Confusion Matrix Row Totals</h2>
+      <canvas id="chartStacked" height="170"></canvas>
+    </div>
+  </div>
+  <!-- 9. Area Chart -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">9. Area Chart — Prediction Confidence Trend (%)</h2>
+      <canvas id="chartArea" height="170"></canvas>
+    </div>
+  </div>
+  <!-- 10. Scatter Plot -->
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-2">10. Scatter Plot — Accuracy vs. F1-Score Tradeoff</h2>
+      <canvas id="chartScatter" height="170"></canvas>
+    </div>
+  </div>
+</div>
+
+{% if rows %}
+<div class="row g-4">
+  {% for mv, m in rows %}
+  <div class="col-12">
+    <div class="card p-3">
+      <h3 class="h6 fw-bold mb-3">{{ mv.name }} ({{ mv.algorithm|upper }}) — Saved Evaluation Plots</h3>
+      <div class="row g-3">
+        {% for pname, ptitle in [('confusion_matrix', 'Confusion Matrix Graph'), ('metrics', 'Metrics Graph'), ('roc', 'ROC Curve'), ('pr', 'Precision-Recall Curve')] %}
+          {% if m.plot_paths and m.plot_paths.get(pname) %}
+          <div class="col-md-3">
+            <div class="small fw-semibold mb-1">{{ ptitle }}</div>
+            <img src="{{ url_for('web.serve_plot', mid=mv.id, plot_name=pname) }}" class="img-fluid rounded border" alt="{{ ptitle }}" />
+          </div>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+const st = getComputedStyle(document.documentElement);
+const c1 = st.getPropertyValue('--primary').trim() || '#2563EB';
+const c2 = st.getPropertyValue('--secondary').trim() || '#1E40AF';
+const palette = [c1, c2, '#10B981', '#F59E0B', '#EC4899', '#06B6D4'];
+
+const modelNames = [{% for mv, m in rows %}'{{ mv.name }}',{% endfor %}];
+const accVals = [{% for mv, m in rows %}{{ (m.accuracy*100)|round(2) }},{% endfor %}];
+const precVals = [{% for mv, m in rows %}{{ (m.precision*100)|round(2) }},{% endfor %}];
+const recVals = [{% for mv, m in rows %}{{ (m.recall*100)|round(2) }},{% endfor %}];
+const f1Vals = [{% for mv, m in rows %}{{ (m.f1*100)|round(2) }},{% endfor %}];
+const rocVals = [{% for mv, m in rows %}{{ ((m.roc_auc or 0)*100)|round(2) }},{% endfor %}];
+
+// 1. Grouped Bar
+new Chart(document.getElementById('chartGroupedBar'), {
+  type: 'bar',
+  data: {
+    labels: modelNames.length ? modelNames : ['No Models'],
+    datasets: [
+      { label: 'Accuracy', data: accVals, backgroundColor: c1 },
+      { label: 'Precision', data: precVals, backgroundColor: c2 },
+      { label: 'Recall', data: recVals, backgroundColor: '#10B981' },
+      { label: 'F1', data: f1Vals, backgroundColor: '#F59E0B' }
+    ]
+  },
+  options: { scales: { y: { beginAtZero: true, max: 100 } } }
+});
+
+// 2. Line Chart (CV Folds of first model)
+const cvScores = {{ (rows[0][1].cv_scores if rows and rows[0][1].cv_scores else [0.8, 0.82, 0.81])|tojson }};
+new Chart(document.getElementById('chartLineCV'), {
+  type: 'line',
+  data: {
+    labels: cvScores.map((_, i) => 'Fold ' + (i + 1)),
+    datasets: [{ label: 'CV Accuracy (%)', data: cvScores.map(v => +(v * 100).toFixed(2)), borderColor: c1, tension: 0.3, fill: false }]
+  },
+  options: { scales: { y: { beginAtZero: false } } }
+});
+
+// 3. Radar Chart
+new Chart(document.getElementById('chartRadar'), {
+  type: 'radar',
+  data: {
+    labels: ['Accuracy', 'Precision', 'Recall', 'F1-Score', 'ROC-AUC'],
+    datasets: modelNames.slice(0, 3).map((name, idx) => ({
+      label: name,
+      data: [accVals[idx], precVals[idx], recVals[idx], f1Vals[idx], rocVals[idx]],
+      borderColor: palette[idx % palette.length],
+      backgroundColor: palette[idx % palette.length] + '33'
+    }))
+  }
+});
+
+// 4. Doughnut Chart
+const classDist = {{ class_dist|tojson }};
+new Chart(document.getElementById('chartDoughnut'), {
+  type: 'doughnut',
+  data: { labels: Object.keys(classDist), datasets: [{ data: Object.values(classDist), backgroundColor: palette }] }
+});
+
+// 5. Pie Chart
+const modeDist = {{ mode_dist|tojson }};
+new Chart(document.getElementById('chartPie'), {
+  type: 'pie',
+  data: { labels: Object.keys(modeDist), datasets: [{ data: Object.values(modeDist), backgroundColor: palette }] }
+});
+
+// 6. Polar Area Chart
+const bcDist = {{ bc_dist|tojson }};
+new Chart(document.getElementById('chartPolar'), {
+  type: 'polarArea',
+  data: { labels: Object.keys(bcDist).map(k => 'Verified: ' + k), datasets: [{ data: Object.values(bcDist), backgroundColor: [c1 + 'AA', '#F59E0BAA'] }] }
+});
+
+// 7. Horizontal Bar
+new Chart(document.getElementById('chartHBar'), {
+  type: 'bar',
+  data: { labels: modelNames, datasets: [{ label: 'F1-Score (%)', data: f1Vals, backgroundColor: c2 }] },
+  options: { indexAxis: 'y', scales: { x: { beginAtZero: true, max: 100 } } }
+});
+
+// 8. Stacked Bar (Confusion Matrix Row Totals)
+const cm = {{ (rows[0][1].confusion_matrix if rows and rows[0][1].confusion_matrix else [[10,2,1],[2,8,2],[1,2,6]])|tojson }};
+new Chart(document.getElementById('chartStacked'), {
+  type: 'bar',
+  data: {
+    labels: cm.map((_, i) => 'Actual Class ' + i),
+    datasets: cm[0].map((_, j) => ({
+      label: 'Pred Class ' + j,
+      data: cm.map(r => r[j]),
+      backgroundColor: palette[j % palette.length]
+    }))
+  },
+  options: { scales: { x: { stacked: true }, y: { stacked: true } } }
+});
+
+// 9. Area Chart
+new Chart(document.getElementById('chartArea'), {
+  type: 'line',
+  data: {
+    labels: {{ pred_labels|tojson }},
+    datasets: [{ label: 'Confidence (%)', data: {{ pred_confs|tojson }}, borderColor: c1, backgroundColor: c1 + '33', fill: true, tension: 0.35 }]
+  },
+  options: { scales: { y: { beginAtZero: true, max: 100 } } }
+});
+
+// 10. Scatter Plot
+new Chart(document.getElementById('chartScatter'), {
+  type: 'scatter',
+  data: {
+    datasets: [{
+      label: 'Models (Accuracy vs F1)',
+      data: accVals.map((a, i) => ({ x: a, y: f1Vals[i] })),
+      backgroundColor: c1,
+      pointRadius: 7
+    }]
+  },
+  options: { scales: { x: { title: { display: true, text: 'Accuracy (%)' } }, y: { title: { display: true, text: 'F1-Score (%)' } } } }
+});
+</script>
+{% endblock %}

@@ -1,0 +1,38 @@
+<div class="dropdown">
+  <button class="btn btn-outline-primary btn-sm dropdown-toggle d-flex align-items-center gap-2" type="button" id="themeSwitcherBtn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Select UI Theme">
+    <i class="bi bi-palette2"></i>
+    <span id="activeThemeLabel" class="d-none d-md-inline">Academic Blue</span>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end theme-menu shadow p-2" aria-labelledby="themeSwitcherBtn">
+    <li class="px-2 py-1 small text-muted fw-semibold text-uppercase">UI Theme (9 Presets)</li>
+    <li><hr class="dropdown-divider my-1"></li>
+    {% set theme_list = [
+      ('academic-blue', 'Academic Blue', '#2563EB'),
+      ('emerald-green', 'Emerald Green', '#059669'),
+      ('royal-purple', 'Royal Purple', '#7C3AED'),
+      ('midnight-dark', 'Midnight Dark', '#6366F1'),
+      ('ocean-teal', 'Ocean Teal', '#0D9488'),
+      ('sunset-orange', 'Sunset Orange', '#EA580C'),
+      ('rose-pink', 'Rose Pink', '#DB2777'),
+      ('slate-professional', 'Slate Professional', '#475569'),
+      ('cyber-neon', 'Cyber Neon', '#A855F7')
+    ] %}
+    {% for tid, tname, tcolor in theme_list %}
+    <li>
+      <a class="dropdown-item rounded theme-option py-2 px-2" href="#" data-theme-option="{{ tid }}">
+        <span class="d-flex align-items-center gap-2">
+          <span class="theme-swatch" style="background-color: {{ tcolor }};"></span>
+          <span>{{ tname }}</span>
+        </span>
+        <i class="bi bi-check2 theme-check" style="visibility: hidden;"></i>
+      </a>
+    </li>
+    {% endfor %}
+    <li><hr class="dropdown-divider my-1"></li>
+    <li>
+      <a class="dropdown-item rounded small text-muted text-center" href="#" id="resetThemeBtn">
+        <i class="bi bi-arrow-counterclockwise me-1"></i>Reset to Default
+      </a>
+    </li>
+  </ul>
+</div>

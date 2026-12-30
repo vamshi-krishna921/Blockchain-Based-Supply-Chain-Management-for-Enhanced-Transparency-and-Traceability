@@ -1,0 +1,117 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Supply Chain Traceability — ChainPulse SCM{% endblock %}
+{% block page_title %}Blockchain Supply Chain Traceability{% endblock %}
+
+{% block content %}
+<div class="alert alert-info d-flex align-items-center justify-content-between small mb-4">
+  <div>
+    <i class="bi bi-shield-check me-2"></i>
+    <strong>Blockchain Transparency Mode ({{ user_role|upper }}):</strong>
+    {% if user_role == 'sender' %}
+      You can create and anchor new shipment details on-chain. Once submitted, details are <strong>locked</strong> and cannot be altered by the sender.
+    {% elif user_role == 'receiver' %}
+      You have read-only tracking access. Any Admin modification is flagged with the exact reason on the blockchain audit trail.
+    {% else %}
+      View immutable shipment records and on-chain audit events.
+    {% endif %}
+  </div>
+</div>
+
+{% if user_role in ('sender', 'admin') %}
+<div class="card p-3 mb-4">
+  <h2 class="h6 fw-bold mb-3"><i class="bi bi-lock me-1 text-primary"></i>Create &amp; Lock Shipment On-Chain (Sender)</h2>
+  <form method="POST">
+    <input type="hidden" name="action" value="create_shipment" />
+    <div class="row g-2">
+      <div class="col-md-3">
+        <label class="form-label small fw-semibold">Serial</label>
+        <input type="text" name="serial" class="form-control form-control-sm" placeholder="e.g. SCM-2026-101" required />
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small fw-semibold">Receiver</label>
+        <select name="receiver_username" class="form-select form-select-sm">
+          <option value="">Any / Unassigned</option>
+          {% for r in receivers %}
+            <option value="{{ r.username }}">{{ r.username }} ({{ r.email }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold">Origin</label>
+        <input type="text" name="origin" class="form-control form-control-sm" value="Shanghai Port" required />
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold">Destination</label>
+        <input type="text" name="destination" class="form-control form-control-sm" value="Rotterdam Hub" required />
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-semibold">Category</label>
+        <input type="text" name="category" class="form-control form-control-sm" value="General Cargo" />
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small fw-semibold">Initial Status</label>
+        <select name="status" class="form-select form-select-sm">
+          <option>In Transit</option><option>Dispatched</option><option>Manufactured</option>
+        </select>
+      </div>
+      <div class="col-md-9 d-flex align-items-end">
+        <button type="submit" class="btn btn-primary btn-sm">
+          <i class="bi bi-link-45deg me-1"></i>Anchor &amp; Lock Shipment On-Chain
+        </button>
+      </div>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<div class="card p-3 mb-4">
+  <h2 class="h6 fw-bold mb-3">Registered Shipments &amp; Batches</h2>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle mb-0">
+      <thead><tr><th>Serial</th><th>Route</th><th>Sender &rarr; Receiver</th><th>Status</th><th>Blockchain Lock &amp; Admin Audit</th><th>Metadata Hash</th><th>Tx Hash</th></tr></thead>
+      <tbody>
+        {% for p in products %}
+        <tr>
+          <td class="fw-semibold">{{ p.serial }}</td>
+          <td class="small">{{ (p.metadata_json or {}).get('origin', 'N/A') }} &rarr; {{ (p.metadata_json or {}).get('destination', 'N/A') }}</td>
+          <td class="small">{{ p.sender_username or '—' }} &rarr; {{ p.receiver_username or p.current_owner }}</td>
+          <td><span class="badge bg-primary-subtle text-primary">{{ p.status }}</span></td>
+          <td class="small">
+            {% if p.admin_modified %}
+              <span class="badge bg-warning-subtle text-warning mb-1"><i class="bi bi-exclamation-triangle me-1"></i>Modified by Admin</span>
+              <div class="text-muted"><strong>Reason:</strong> {{ p.admin_change_reason or 'Not specified' }}</div>
+            {% else %}
+              <span class="badge bg-success-subtle text-success"><i class="bi bi-lock-fill me-1"></i>Immutable (Sender Locked)</span>
+            {% endif %}
+          </td>
+          <td><code class="small">{{ p.metadata_hash[:14] }}...</code></td>
+          <td><code class="small">{{ p.tx_hash[:16] if p.tx_hash else 'N/A' }}...</code></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Custody &amp; Verification Events</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Event</th><th>Role</th><th>Serial</th><th>From</th><th>To</th><th>Reason / Audit Note</th><th>Time</th></tr></thead>
+      <tbody>
+        {% for e in events %}
+        <tr>
+          <td><span class="badge {% if e.event_type == 'AdminOverride' %}bg-warning-subtle text-warning{% else %}bg-success-subtle text-success{% endif %}">{{ e.event_type }}</span></td>
+          <td class="small">{{ e.actor_role or 'system' }}</td>
+          <td>{{ e.serial }}</td>
+          <td class="small">{{ e.from_address }}</td>
+          <td class="small">{{ e.to_address }}</td>
+          <td class="small text-muted">{{ e.reason or '—' }}</td>
+          <td class="small text-muted">{{ e.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

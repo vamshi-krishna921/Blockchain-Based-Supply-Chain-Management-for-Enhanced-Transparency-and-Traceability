@@ -1,0 +1,32 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}System Monitoring &amp; Audit Logs — ChainPulse SCM{% endblock %}
+{% block page_title %}System Monitoring &amp; Immutable Audit Logs{% endblock %}
+
+{% block content %}
+<div class="row g-3 mb-4">
+  <div class="col-md-4"><div class="card p-3"><div class="small text-muted">CPU Utilization</div><div class="h3 fw-bold mb-0">{{ sys_metrics.cpu }}%</div></div></div>
+  <div class="col-md-4"><div class="card p-3"><div class="small text-muted">Memory Usage</div><div class="h3 fw-bold mb-0">{{ sys_metrics.memory }}%</div></div></div>
+  <div class="col-md-4"><div class="card p-3"><div class="small text-muted">Disk Usage</div><div class="h3 fw-bold mb-0">{{ sys_metrics.disk }}%</div></div></div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Admin &amp; Security Audit Trail</h2>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped align-middle mb-0">
+      <thead><tr><th>ID</th><th>User ID</th><th>Action</th><th>Resource</th><th>IP</th><th>Timestamp</th></tr></thead>
+      <tbody>
+        {% for a in audits %}
+        <tr>
+          <td class="small">#{{ a.id }}</td>
+          <td class="small">{{ a.user_id or '—' }}</td>
+          <td><span class="badge bg-primary-subtle text-primary">{{ a.action }}</span></td>
+          <td class="small"><code>{{ a.resource }}</code></td>
+          <td class="small">{{ a.ip }}</td>
+          <td class="small text-muted">{{ a.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

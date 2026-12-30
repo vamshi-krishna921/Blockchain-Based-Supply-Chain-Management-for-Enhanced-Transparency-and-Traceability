@@ -1,0 +1,365 @@
+import os
+import json
+import pytest
+from app import create_app
+from app.config import Config
+
+
+class TestConfig(Config):
+    TESTING = True
+    SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
+    ENABLE_DEMO_LOGIN = True
+
+
+@pytest.fixture
+def client():
+    app = create_app(TestConfig)
+    with app.test_client() as client:
+        yield client, app
+
+
+def test_generated_datasets_exist():
+    with open("data/metadata/dataset_validation_report.json", "r", encoding="utf-8") as f:
+        report = json.load(f)
+    assert report["overall_status"] == "PASSED"
+    assert [d["rows"] for d in report["datasets"]] == [2000, 1800, 1500]
+
+
+def test_landing_and_themes(client):
+    c, _ = client
+    res = c.get("/")
+    assert res.status_code == 200
+    html = res.get_data(as_text=True)
+    assert "ChainPulse SCM" in html
+    assert "academic-blue" in html
+    assert "cyber-neon" in html
+    for cls in ("font-allura", "font-great-vibes", "font-ballet", "font-pinyon", "font-dancing", "font-brittany"):
+        assert cls in html
+
+
+def test_demo_rbac_and_e2e_workflow(client):
+    c, app = client
+
+    # 1. User demo login cannot access /admin/dashboard
+    res = c.get("/demo-login/user", follow_redirects=True)
+    assert res.status_code == 200
+    assert b"DEMO ACCOUNT" in res.data
+    admin_res = c.get("/admin/dashboard", follow_redirects=False)
+    assert admin_res.status_code == 302
+
+    # 2. Admin demo login & full ML + Supply Chain workflow
+    c.get("/logout")
+    res = c.get("/demo-login/admin", follow_redirects=True)
+    assert res.status_code == 200
+    assert b"Admin Command Center" in res.data
+
+    # Train logistic & random_forest on Dataset 1
+    train_res = c.post(
+        "/admin/training",
+        data={
+            "dataset_version_id": "1",
+            "target_col": "delay_risk",
+            "cv_folds": "3",
+            "algorithms": ["logistic", "random_forest"],
+        },
+        follow_redirects=True,
+    )
+    assert train_res.status_code == 200
+    assert b"Trained:" in train_res.data
+
+    # View results & plots
+    assert c.get("/admin/results").status_code == 200
+    assert c.get("/plots/1/confusion_matrix").status_code == 200
+
+    # Register product in supply chain
+    sc_res = c.post(
+        "/admin/supplychain",
+        data={"action": "register", "serial": "SCM-TEST-999", "origin": "Busan", "destination": "LA", "category": "EV"},
+        follow_redirects=True,
+    )
+    assert b"SCM-TEST-999" in sc_res.data
+
+    # 3. User prediction + SHAP + export
+    c.get("/logout")
+    c.get("/demo-login/user", follow_redirects=True)
+    pred_res = c.post(
+        "/user/predict",
+        data={
+            "mode": "single",
+            "model_id": "1",
+            "origin_region": "Asia-Pacific",
+            "destination_region": "Europe",
+            "transport_mode": "Sea Freight",
+            "carrier_tier": "Tier 1",
+            "blockchain_verified": "Yes",
+            "smart_contract_sla": "Yes",
+            "temperature_controlled": "No",
+            "distance_km": "9200",
+            "cargo_weight_kg": "2400",
+            "cargo_value_usd": "65000",
+            "customs_clearance_hours": "18",
+            "weather_risk_index": "4.2",
+            "port_congestion_index": "5.5",
+            "lead_time_days": "16",
+        },
+        follow_redirects=True,
+    )
+    assert pred_res.status_code == 200
+    assert b"Prediction completed:" in pred_res.data
+
+    # Verify INR & Euro currency conversion in /user/predict
+    from app.models.prediction import Prediction
+    pred_inr = c.post(
+        "/user/predict",
+        data={
+            "mode": "single",
+            "model_id": "1",
+            "origin_region": "Asia-Pacific",
+            "destination_region": "Europe",
+            "transport_mode": "Sea Freight",
+            "carrier_tier": "Tier 1",
+            "blockchain_verified": "Yes",
+            "smart_contract_sla": "Yes",
+            "temperature_controlled": "No",
+            "distance_km": "9200",
+            "cargo_weight_kg": "2400",
+            "cargo_value_usd": "83500",
+            "cargo_value_currency": "INR",
+            "customs_clearance_hours": "18",
+            "weather_risk_index": "4.2",
+            "port_congestion_index": "5.5",
+            "lead_time_days": "16",
+        },
+        follow_redirects=True,
+    )
+    assert pred_inr.status_code == 200
+    assert b"Prediction completed:" in pred_inr.data
+    assert b'value="83500"' in pred_inr.data
+    assert b'<option value="INR" selected>' in pred_inr.data
+
+    pred_eur = c.post(
+        "/user/predict",
+        data={
+            "mode": "single",
+            "model_id": "1",
+            "origin_region": "Asia-Pacific",
+            "destination_region": "Europe",
+            "transport_mode": "Sea Freight",
+            "carrier_tier": "Tier 1",
+            "blockchain_verified": "Yes",
+            "smart_contract_sla": "Yes",
+            "temperature_controlled": "No",
+            "distance_km": "9200",
+            "cargo_weight_kg": "2400",
+            "cargo_value_usd": "1000",
+            "cargo_value_currency": "EUR",
+            "customs_clearance_hours": "18",
+            "weather_risk_index": "4.2",
+            "port_congestion_index": "5.5",
+            "lead_time_days": "16",
+        },
+        follow_redirects=True,
+    )
+    assert pred_eur.status_code == 200
+    assert b"Prediction completed:" in pred_eur.data
+
+    # Verify impossible overland route (North America -> Asia-Pacific by Road) is rejected
+    pred_invalid_route = c.post(
+        "/user/predict",
+        data={
+            "mode": "single",
+            "model_id": "1",
+            "origin_region": "North America",
+            "destination_region": "Asia-Pacific",
+            "transport_mode": "Road",
+            "carrier_tier": "Tier 1",
+            "blockchain_verified": "Yes",
+            "smart_contract_sla": "Yes",
+            "temperature_controlled": "No",
+            "distance_km": "9200",
+            "cargo_weight_kg": "2400",
+            "cargo_value_usd": "65000",
+            "cargo_value_currency": "USD",
+            "customs_clearance_hours": "18",
+            "weather_risk_index": "4.2",
+            "port_congestion_index": "5.5",
+            "lead_time_days": "16",
+        },
+        follow_redirects=True,
+    )
+    assert pred_invalid_route.status_code == 200
+    assert b"Road transport is not possible between North America and Asia-Pacific" in pred_invalid_route.data
+    assert b"Prediction completed:" not in pred_invalid_route.data
+
+    with app.app_context():
+        recent = Prediction.query.order_by(Prediction.id.desc()).limit(2).all()
+        assert recent[0].input_json["cargo_value_usd"] == 1080.0
+        assert recent[1].input_json["cargo_value_usd"] == 1000.0
+
+    # Verify optional distance_km falls back to fixed region-pair distance
+    pred_auto_dist = c.post(
+        "/user/predict",
+        data={
+            "mode": "single",
+            "model_id": "1",
+            "origin_region": "Asia-Pacific",
+            "destination_region": "Europe",
+            "transport_mode": "Sea Freight",
+            "carrier_tier": "Tier 1",
+            "blockchain_verified": "Yes",
+            "smart_contract_sla": "Yes",
+            "temperature_controlled": "No",
+            "distance_km": "",
+            "cargo_weight_kg": "2400",
+            "cargo_value_usd": "65000",
+            "cargo_value_currency": "USD",
+            "customs_clearance_hours": "18",
+            "weather_risk_index": "4.2",
+            "port_congestion_index": "5.5",
+            "lead_time_days": "20",
+        },
+        follow_redirects=True,
+    )
+    assert pred_auto_dist.status_code == 200
+    assert b"Prediction completed:" in pred_auto_dist.data
+    with app.app_context():
+        latest = Prediction.query.order_by(Prediction.id.desc()).first()
+        assert latest.input_json["distance_km"] == 9500.0
+
+    hist_res = c.get("/user/history")
+    assert hist_res.status_code == 200
+    hist_html = hist_res.get_data(as_text=True)
+    import re
+    ids = [int(x) for x in re.findall(r"<td>#(\d+)</td>", hist_html)]
+    assert len(ids) >= 3
+    assert ids == sorted(ids)
+
+    assert c.get("/user/history/export/csv").status_code == 200
+    assert c.get("/user/history/export/pdf").status_code == 200
+    perf_res = c.get("/user/performance")
+    assert perf_res.status_code == 200
+    assert b"Model Performance Summary" in perf_res.data
+    assert c.get("/user/explain").status_code == 200
+
+
+def test_rest_api_flow(client):
+    c, _ = client
+    login = c.post("/api/auth/login", json={"identifier": "admin@academicsuccess.com", "password": "Admin@12345"})
+    assert login.status_code == 200
+    token = login.get_json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert c.get("/api/products", headers=headers).status_code == 200
+    assert c.get("/api/datasets", headers=headers).status_code == 200
+    assert c.get("/api/system/metrics", headers=headers).status_code == 200
+    assert c.get("/api/audit-logs", headers=headers).status_code == 200
+
+
+def test_currency_conversion_and_user_predict(client):
+    from app.services.predict_service import calibrate_prediction, convert_to_usd
+
+    assert convert_to_usd(65000, "USD") == 65000.0
+    assert convert_to_usd(83500, "INR") == 1000.0
+    assert convert_to_usd(1000, "EUR") == 1080.0
+    assert convert_to_usd(1000, "Euro") == 1080.0
+    with pytest.raises(ValueError):
+        convert_to_usd(100, "GBP")
+
+    # Tight/impossible Sea Freight (8200 km in 2 days) should not stay 97% On-Time
+    lbl, conf = calibrate_prediction(
+        [0.001, 0.029, 0.97],
+        ["Critical Risk", "Delayed", "On-Time"],
+        {
+            "transport_mode": "Sea Freight",
+            "distance_km": 8200,
+            "lead_time_days": 2,
+            "customs_clearance_hours": 18,
+            "weather_risk_index": 4.2,
+            "port_congestion_index": 5.5,
+        },
+    )
+    assert lbl in ("Delayed", "Critical Risk")
+    assert conf < 0.90
+
+
+def test_sender_receiver_blockchain_transparency(client):
+    c, _ = client
+
+    # 1. Sender logs in and creates & locks a shipment on-chain
+    res = c.get("/demo-login/sender", follow_redirects=True)
+    assert res.status_code == 200
+    create_res = c.post(
+        "/user/supplychain",
+        data={
+            "action": "create_shipment",
+            "serial": "SCM-CHAIN-777",
+            "receiver_username": "demo_receiver",
+            "origin": "Singapore",
+            "destination": "Hamburg",
+            "category": "Pharma",
+            "status": "In Transit",
+        },
+        follow_redirects=True,
+    )
+    assert create_res.status_code == 200
+    assert b"SCM-CHAIN-777" in create_res.data
+    assert b"Immutable (Sender Locked)" in create_res.data
+
+    # 2. Sender cannot alter or overwrite the locked shipment
+    alter_res = c.post(
+        "/user/supplychain",
+        data={"action": "edit", "serial": "SCM-CHAIN-777"},
+        follow_redirects=False,
+    )
+    assert alter_res.status_code == 403
+    assert b"locked on the blockchain" in alter_res.data
+
+    # 3. Receiver cannot create/alter shipments (read-only)
+    c.get("/logout")
+    c.get("/demo-login/receiver", follow_redirects=True)
+    recv_post = c.post(
+        "/user/supplychain",
+        data={"action": "create_shipment", "serial": "SCM-RECV-NO"},
+        follow_redirects=False,
+    )
+    assert recv_post.status_code == 403
+
+    # 4. Admin updates tracking details with a required reason
+    c.get("/logout")
+    c.get("/demo-login/admin", follow_redirects=True)
+    no_reason = c.post(
+        "/admin/supplychain",
+        data={"action": "transfer", "serial": "SCM-CHAIN-777", "new_owner": "Customs Hub", "status": "Delayed", "reason": ""},
+        follow_redirects=True,
+    )
+    assert b"Please provide a reason" in no_reason.data
+
+    with_reason = c.post(
+        "/admin/supplychain",
+        data={
+            "action": "transfer",
+            "serial": "SCM-CHAIN-777",
+            "new_owner": "Hamburg Port",
+            "status": "Delayed",
+            "reason": "Port customs inspection delay",
+        },
+        follow_redirects=True,
+    )
+    assert with_reason.status_code == 200
+    assert b"updated by Admin with recorded reason" in with_reason.data
+
+    # 5. Receiver tracks the shipment and sees Admin modified it + the exact reason
+    c.get("/logout")
+    c.get("/demo-login/receiver", follow_redirects=True)
+    track_res = c.get("/user/supplychain")
+    assert track_res.status_code == 200
+    assert b"Modified by Admin" in track_res.data
+    assert b"Port customs inspection delay" in track_res.data
+
+    c, _ = client
+    c.get("/demo-login/user", follow_redirects=True)
+    page = c.get("/user/predict")
+    assert page.status_code == 200
+    assert b'name="cargo_value_currency"' in page.data
+    assert b"INR" in page.data
+    assert b"Euro" in page.data

@@ -1,0 +1,74 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Model Training — ChainPulse SCM{% endblock %}
+{% block page_title %}Multi-Algorithm ML Training{% endblock %}
+
+{% block content %}
+<div class="card p-4" style="max-width: 820px;">
+  <h2 class="h5 fw-bold mb-3">Train &amp; Anchor Supply Chain Risk Classifiers</h2>
+  <form method="POST" id="trainForm">
+    <div class="row g-3">
+      <div class="col-md-6">
+        <label class="form-label small fw-semibold">Dataset Version</label>
+        <select name="dataset_version_id" class="form-select" required>
+          {% for v in versions %}
+            <option value="{{ v.id }}">{{ v.dataset.name }} (v{{ v.version_no }} — {{ v.rows }} rows)</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label small fw-semibold">Preprocessing Pipeline (Optional)</label>
+        <select name="preprocessing_config_id" class="form-select">
+          <option value="">Default (Median + StandardScaler + OneHot)</option>
+          {% for c in configs %}
+            <option value="{{ c.id }}">Config #{{ c.id }} (DV #{{ c.dataset_version_id }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label small fw-semibold">Target Column</label>
+        <input type="text" name="target_col" class="form-control" value="delay_risk" required />
+      </div>
+      <div class="col-md-6">
+        <label class="form-label small fw-semibold">Cross-Validation Folds</label>
+        <select name="cv_folds" class="form-select">
+          <option value="3">3-Fold Stratified CV</option>
+          <option value="5" selected>5-Fold Stratified CV</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="mt-4">
+      <label class="form-label small fw-semibold d-block">Select Algorithms</label>
+      <div class="row g-2">
+        {% for algo in algorithms %}
+        <div class="col-6 col-md-4">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="algorithms" value="{{ algo }}" id="algo_{{ algo }}" checked />
+            <label class="form-check-label small text-capitalize" for="algo_{{ algo }}">{{ algo.replace('_', ' ') }}</label>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="form-check form-switch mt-3 mb-4">
+      <input class="form-check-input" type="checkbox" name="tune" id="tuneSw" />
+      <label class="form-check-label small" for="tuneSw">Enable Hyperparameter GridSearch Optimization</label>
+    </div>
+
+    <button type="submit" class="btn btn-primary px-4" id="trainBtn">
+      <span class="spinner-border spinner-border-sm d-none me-2" id="trainSpinner"></span>
+      Start Training &amp; On-Chain Anchoring
+    </button>
+  </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById('trainForm')?.addEventListener('submit', function() {
+  document.getElementById('trainSpinner').classList.remove('d-none');
+  document.getElementById('trainBtn').setAttribute('disabled', 'true');
+});
+</script>
+{% endblock %}

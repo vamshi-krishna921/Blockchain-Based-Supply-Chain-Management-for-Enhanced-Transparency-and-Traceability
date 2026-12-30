@@ -1,0 +1,49 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}System Settings &amp; Admin Profile — ChainPulse SCM{% endblock %}
+{% block page_title %}System Settings &amp; Admin Profile Management{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+  <div class="col-lg-6">
+    <div class="card p-4">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h6 fw-bold mb-0">Admin Profile Management</h2>
+        {% if admin_user.is_demo %}<span class="badge bg-warning-subtle text-warning">DEMO ACCOUNT</span>{% endif %}
+      </div>
+      <form method="POST">
+        <input type="hidden" name="action" value="profile" />
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Admin Email</label>
+          <input type="text" class="form-control" value="{{ admin_user.email }}" disabled />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Mobile</label>
+          <input type="text" name="mobile" class="form-control" value="{{ admin_user.mobile or '' }}" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">Admin Blockchain Wallet</label>
+          <input type="text" name="wallet_address" class="form-control" value="{{ admin_user.wallet_address or '' }}" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">New Password (leave blank to keep current)</label>
+          <input type="password" name="new_password" class="form-control" minlength="6" />
+        </div>
+        <button type="submit" class="btn btn-primary">Save Admin Profile</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card p-4">
+      <h2 class="h6 fw-bold mb-3">System Configuration Status</h2>
+      <ul class="list-group list-group-flush small">
+        <li class="list-group-item d-flex justify-content-between bg-transparent px-0"><span>Environment</span><strong>{{ config.FLASK_ENV }}</strong></li>
+        <li class="list-group-item d-flex justify-content-between bg-transparent px-0"><span>Demo Login Enabled</span><strong>{{ config.ENABLE_DEMO_LOGIN }}</strong></li>
+        <li class="list-group-item d-flex justify-content-between bg-transparent px-0"><span>Upload Folder</span><code>{{ config.UPLOAD_FOLDER }}</code></li>
+        <li class="list-group-item d-flex justify-content-between bg-transparent px-0"><span>Model Folder</span><code>{{ config.MODEL_FOLDER }}</code></li>
+        <li class="list-group-item d-flex justify-content-between bg-transparent px-0"><span>Web3 Provider</span><code>{{ config.WEB3_PROVIDER_URI }}</code></li>
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}

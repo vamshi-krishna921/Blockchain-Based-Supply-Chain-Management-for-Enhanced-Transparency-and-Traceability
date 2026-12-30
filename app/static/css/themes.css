@@ -1,0 +1,410 @@
+/* ==========================================================================
+   ChainPulse SCM — Luxury Calligraphic Editorial + 9-Theme Design System
+   ========================================================================== */
+
+:root {
+  /* Typography Variables */
+  --font-heading: 'Newsreader', Georgia, serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-brittany: 'Brittany Signature', 'Alex Brush', cursive;
+  --font-allura: 'Allura', cursive;
+  --font-great-vibes: 'Great Vibes', cursive;
+  --font-ballet: 'Ballet', cursive;
+  --font-pinyon: 'Pinyon Script', cursive;
+  --font-dancing: 'Dancing Script', cursive;
+
+  /* Default Theme 1: Academic Blue */
+  --primary: #2563EB;
+  --secondary: #1E40AF;
+  --accent: #0EA5E9;
+  --background: #F1F5F9;
+  --surface: #FFFFFF;
+  --surface-alt: #F8FAFC;
+  --text: #0F172A;
+  --text-muted: #475569;
+  --border: #E2E8F0;
+  --sidebar-bg: #0F172A;
+  --sidebar-text: #E2E8F0;
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.09);
+  --radius: 14px;
+}
+
+/* Theme 2 — Emerald Green */
+[data-theme="emerald-green"] {
+  --primary: #059669;
+  --secondary: #047857;
+  --accent: #10B981;
+  --background: #ECFDF5;
+  --surface: #FFFFFF;
+  --surface-alt: #F0FDF4;
+  --text: #064E3B;
+  --text-muted: #047857;
+  --border: #A7F3D0;
+  --sidebar-bg: #064E3B;
+  --sidebar-text: #D1FAE5;
+}
+
+/* Theme 3 — Royal Purple */
+[data-theme="royal-purple"] {
+  --primary: #7C3AED;
+  --secondary: #5B21B6;
+  --accent: #A78BFA;
+  --background: #F5F3FF;
+  --surface: #FFFFFF;
+  --surface-alt: #FAF5FF;
+  --text: #2E1065;
+  --text-muted: #5B21B6;
+  --border: #DDD6FE;
+  --sidebar-bg: #2E1065;
+  --sidebar-text: #EDE9FE;
+}
+
+/* Theme 4 — Midnight Dark */
+[data-theme="midnight-dark"] {
+  --primary: #6366F1;
+  --secondary: #818CF8;
+  --accent: #38BDF8;
+  --background: #0B1120;
+  --surface: #151E30;
+  --surface-alt: #1E293B;
+  --text: #F8FAFC;
+  --text-muted: #94A3B8;
+  --border: #334155;
+  --sidebar-bg: #070B14;
+  --sidebar-text: #E2E8F0;
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* Theme 5 — Ocean Teal */
+[data-theme="ocean-teal"] {
+  --primary: #0D9488;
+  --secondary: #0F766E;
+  --accent: #14B8A6;
+  --background: #F0FDFA;
+  --surface: #FFFFFF;
+  --surface-alt: #CCFBF1;
+  --text: #134E4A;
+  --text-muted: #0F766E;
+  --border: #99F6E4;
+  --sidebar-bg: #134E4A;
+  --sidebar-text: #CCFBF1;
+}
+
+/* Theme 6 — Sunset Orange */
+[data-theme="sunset-orange"] {
+  --primary: #EA580C;
+  --secondary: #C2410C;
+  --accent: #F97316;
+  --background: #FFF7ED;
+  --surface: #FFFFFF;
+  --surface-alt: #FFEDD5;
+  --text: #431407;
+  --text-muted: #9A3412;
+  --border: #FED7AA;
+  --sidebar-bg: #431407;
+  --sidebar-text: #FFEDD5;
+}
+
+/* Theme 7 — Rose Pink */
+[data-theme="rose-pink"] {
+  --primary: #DB2777;
+  --secondary: #BE185D;
+  --accent: #F43F5E;
+  --background: #FFF1F2;
+  --surface: #FFFFFF;
+  --surface-alt: #FFE4E6;
+  --text: #500724;
+  --text-muted: #9D174D;
+  --border: #FECDD3;
+  --sidebar-bg: #500724;
+  --sidebar-text: #FFE4E6;
+}
+
+/* Theme 8 — Slate Professional */
+[data-theme="slate-professional"] {
+  --primary: #475569;
+  --secondary: #334155;
+  --accent: #64748B;
+  --background: #F8FAFC;
+  --surface: #FFFFFF;
+  --surface-alt: #F1F5F9;
+  --text: #0F172A;
+  --text-muted: #475569;
+  --border: #CBD5E1;
+  --sidebar-bg: #1E293B;
+  --sidebar-text: #F1F5F9;
+}
+
+/* Theme 9 — Cyber Neon */
+[data-theme="cyber-neon"] {
+  --primary: #A855F7;
+  --secondary: #06B6D4;
+  --accent: #22D3EE;
+  --background: #09090F;
+  --surface: #181825;
+  --surface-alt: #242438;
+  --text: #F4F4F5;
+  --text-muted: #A1A1AA;
+  --border: #3F3F5A;
+  --sidebar-bg: #050509;
+  --sidebar-text: #E4E4E7;
+  --shadow-sm: 0 2px 14px rgba(168, 85, 247, 0.16);
+  --shadow-md: 0 12px 34px rgba(6, 182, 212, 0.18);
+}
+
+/* Global Base & Bootstrap 5.3 Overrides */
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-body);
+  background-color: var(--background);
+  color: var(--text);
+  transition: background-color 0.25s ease, color 0.25s ease;
+  overflow-x: hidden;
+}
+
+h1, h2, h3, h4, .editorial-heading {
+  font-family: var(--font-heading);
+  color: var(--text);
+  letter-spacing: -0.015em;
+}
+
+/* Six Cursive Typography Utility Classes (Editorial accents only) */
+.font-brittany { font-family: var(--font-brittany); font-weight: 400; line-height: 1.3; }
+.font-allura { font-family: var(--font-allura); font-weight: 400; line-height: 1.25; }
+.font-great-vibes { font-family: var(--font-great-vibes); font-weight: 400; line-height: 1.3; }
+.font-ballet { font-family: var(--font-ballet); font-weight: 400; line-height: 1.35; }
+.font-pinyon { font-family: var(--font-pinyon); font-weight: 400; line-height: 1.3; }
+.font-dancing { font-family: var(--font-dancing); font-weight: 500; line-height: 1.3; }
+
+.cursive-accent {
+  color: var(--primary);
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* Surfaces, Cards, Tables, Forms */
+.card, .theme-card {
+  background-color: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.card-header {
+  background-color: var(--surface-alt) !important;
+  border-bottom: 1px solid var(--border) !important;
+  color: var(--text) !important;
+}
+
+.table {
+  color: var(--text) !important;
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--text);
+  --bs-table-border-color: var(--border);
+  --bs-table-striped-bg: var(--surface-alt);
+}
+
+.form-control, .form-select {
+  background-color: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--border) !important;
+}
+
+.form-control:focus, .form-select:focus {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 0.2rem color-mix(in srgb, var(--primary) 22%, transparent) !important;
+}
+
+.btn-primary {
+  background-color: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: #FFFFFF !important;
+}
+
+.btn-primary:hover, .btn-primary:focus {
+  background-color: var(--secondary) !important;
+  border-color: var(--secondary) !important;
+}
+
+.btn-outline-primary {
+  color: var(--primary) !important;
+  border-color: var(--primary) !important;
+}
+
+.btn-outline-primary:hover {
+  background-color: var(--primary) !important;
+  color: #FFFFFF !important;
+}
+
+.text-muted {
+  color: var(--text-muted) !important;
+}
+
+/* Premium Sticky Navbar */
+.site-navbar {
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+  transition: all 0.25s ease;
+  z-index: 1030;
+}
+
+.site-navbar.scrolled {
+  box-shadow: var(--shadow-md);
+}
+
+.nav-link-animated {
+  position: relative;
+  color: var(--text) !important;
+  font-weight: 500;
+  padding: 0.5rem 0.85rem !important;
+}
+
+.nav-link-animated::after {
+  content: "";
+  position: absolute;
+  left: 0.85rem;
+  right: 0.85rem;
+  bottom: 0.2rem;
+  height: 2px;
+  background: var(--primary);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.22s ease;
+}
+
+.nav-link-animated:hover::after,
+.nav-link-animated.active::after {
+  transform: scaleX(1);
+}
+
+/* Mega Menu */
+.mega-dropdown {
+  min-width: 540px;
+  background-color: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  padding: 1.25rem;
+}
+
+@media (max-width: 991.98px) {
+  .mega-dropdown { min-width: 100%; }
+}
+
+/* Dashboard Layout */
+.dashboard-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.sidebar {
+  width: 268px;
+  flex-shrink: 0;
+  background-color: var(--sidebar-bg);
+  color: var(--sidebar-text);
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.25s ease;
+}
+
+.sidebar .nav-link {
+  color: var(--sidebar-text);
+  opacity: 0.82;
+  border-radius: 10px;
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 0.2rem;
+  font-size: 0.92rem;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  transition: all 0.18s ease;
+}
+
+.sidebar .nav-link:hover,
+.sidebar .nav-link.active {
+  opacity: 1;
+  background-color: var(--primary);
+  color: #FFFFFF;
+}
+
+.dashboard-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  background-color: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0.75rem 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  position: sticky;
+  top: 0;
+  z-index: 1020;
+}
+
+@media (max-width: 991.98px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 1050;
+    transform: translateX(-100%);
+  }
+  .sidebar.show {
+    transform: translateX(0);
+  }
+}
+
+/* Theme Swatch */
+.theme-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: inline-block;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+}
+
+.theme-menu {
+  background-color: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  min-width: 240px;
+}
+
+.theme-option {
+  color: var(--text) !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.theme-option:hover, .theme-option.active {
+  background-color: var(--surface-alt) !important;
+  color: var(--primary) !important;
+}
+
+/* Hero Visual Card */
+.hero-section {
+  background: radial-gradient(circle at 85% 20%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 48%),
+              radial-gradient(circle at 12% 80%, color-mix(in srgb, var(--secondary) 12%, transparent), transparent 45%);
+  padding: 5.5rem 0 4.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

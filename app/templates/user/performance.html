@@ -1,0 +1,78 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Model Performance — ChainPulse SCM{% endblock %}
+{% block page_title %}Model Performance Metrics &amp; Graphs{% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <form method="GET" class="row g-2 align-items-center">
+    <div class="col-auto"><label class="small fw-semibold">Model:</label></div>
+    <div class="col-md-5">
+      <select name="model_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        {% for mv, m in rows %}
+          <option value="{{ mv.id }}" {% if selected and selected[0].id == mv.id %}selected{% endif %}>
+            {{ mv.name }} ({{ mv.algorithm }}) — Acc: {{ "%.2f%%"|format(m.accuracy * 100) }}
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+  </form>
+</div>
+
+{% if selected %}
+{% set mv, m = selected %}
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">Accuracy</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.accuracy * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">Precision</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.precision * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">Recall</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.recall * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">F1-Score</div><div class="h4 fw-bold">{{ "%.2f%%"|format(m.f1 * 100) }}</div></div></div>
+  <div class="col-6 col-md"><div class="card p-3"><div class="small text-muted">ROC-AUC</div><div class="h4 fw-bold">{{ "%.3f"|format(m.roc_auc) if m.roc_auc else "N/A" }}</div></div></div>
+</div>
+
+<div class="card p-3 mb-4">
+  <div class="small fw-semibold text-muted mb-1">Model Performance Summary</div>
+  <p class="mb-2 small">
+    <strong>{{ mv.name }}</strong> ({{ mv.algorithm }}) reports <strong>{{ "%.2f%%"|format(m.accuracy * 100) }}</strong> accuracy,
+    <strong>{{ "%.2f%%"|format(m.precision * 100) }}</strong> precision,
+    <strong>{{ "%.2f%%"|format(m.recall * 100) }}</strong> recall, and an F1-score of
+    <strong>{{ "%.2f%%"|format(m.f1 * 100) }}</strong>{% if m.roc_auc %} with a ROC-AUC of <strong>{{ "%.3f"|format(m.roc_auc) }}</strong>{% endif %}.
+  </p>
+  <ul class="small text-muted mb-0 ps-3">
+    <li><strong>Accuracy ({{ "%.2f%%"|format(m.accuracy * 100) }}):</strong> Overall percentage of test shipments whose delay-risk class was predicted correctly.</li>
+    <li><strong>Precision ({{ "%.2f%%"|format(m.precision * 100) }}):</strong> Share of predicted risk-class cases that were actually correct (fewer false alarms).</li>
+    <li><strong>Recall ({{ "%.2f%%"|format(m.recall * 100) }}):</strong> Share of actual risk-class shipments that the model successfully caught (fewer missed delays).</li>
+    <li><strong>F1-Score ({{ "%.2f%%"|format(m.f1 * 100) }}):</strong> Harmonic mean of Precision and Recall, balancing false alarms and missed detections.</li>
+    <li><strong>ROC-AUC ({{ "%.3f"|format(m.roc_auc) if m.roc_auc else "N/A" }}) &amp; ROC Curve:</strong> Plots True Positive Rate vs. False Positive Rate across decision thresholds; values closer to 1.0 indicate stronger separation between risk classes.</li>
+  </ul>
+</div>
+
+<div class="row g-4">
+  {% for pname, ptitle in [('confusion_matrix', 'Confusion Matrix'), ('metrics', 'Performance Metrics'), ('roc', 'ROC Curve'), ('pr', 'Precision-Recall Curve')] %}
+    {% if m.plot_paths and m.plot_paths.get(pname) %}
+    <div class="col-md-6">
+      <div class="card p-3">
+        <h3 class="h6 fw-bold mb-2">{{ ptitle }}</h3>
+        <img src="{{ url_for('web.serve_plot', mid=mv.id, plot_name=pname) }}" class="img-fluid rounded" alt="{{ ptitle }}" />
+        <div class="small text-muted mt-2 mb-0">
+          {% if pname == 'confusion_matrix' %}
+            <p class="mb-1">Shows actual vs. predicted delay risk classes for {{ mv.name }} at {{ "%.1f%%"|format(m.accuracy * 100) }} overall accuracy.</p>
+            <p class="mb-0">Diagonal cells represent correct predictions, while off-diagonal cells highlight where shipments were misclassified between risk levels.</p>
+          {% elif pname == 'metrics' %}
+            <p class="mb-1">Summarizes Precision ({{ "%.1f%%"|format(m.precision * 100) }}), Recall ({{ "%.1f%%"|format(m.recall * 100) }}), and F1-Score ({{ "%.1f%%"|format(m.f1 * 100) }}) for {{ mv.name }}.</p>
+            <p class="mb-0">Closely aligned bars indicate a balanced trade-off between minimizing false alarms (Precision) and catching actual delays (Recall).</p>
+          {% elif pname == 'roc' %}
+            <p class="mb-1">Shows true-positive vs. false-positive rate across decision thresholds for {{ mv.name }}{% if m.roc_auc %} (ROC-AUC: {{ "%.3f"|format(m.roc_auc) }}){% endif %}.</p>
+            <p class="mb-0">Curves bowing toward the top-left corner and an AUC closer to 1.0 indicate stronger class separation compared to random guessing (0.5).</p>
+          {% elif pname == 'pr' %}
+            <p class="mb-1">Illustrates the Precision ({{ "%.1f%%"|format(m.precision * 100) }}) vs. Recall ({{ "%.1f%%"|format(m.recall * 100) }}) trade-off for {{ mv.name }}.</p>
+            <p class="mb-0">Curves staying closer to the top-right corner show the model keeps predictions accurate while capturing more delay-risk cases.</p>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+  {% endfor %}
+</div>
+{% else %}
+<div class="card p-5 text-center text-muted">No trained models available yet.</div>
+{% endif %}
+{% endblock %}

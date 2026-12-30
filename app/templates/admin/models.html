@@ -1,0 +1,85 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Model Comparison &amp; Management — ChainPulse SCM{% endblock %}
+{% block page_title %}Model Comparison &amp; Version Management{% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="h6 fw-bold mb-0">Trained Model Versions</h2>
+    <a href="{{ url_for('web.admin_training') }}" class="btn btn-primary btn-sm">Train New Models</a>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead>
+        <tr>
+          <th>Model</th><th>Algorithm</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th><th>ROC-AUC</th><th>Status</th><th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for mv, m in rows %}
+        <tr>
+          <td class="fw-semibold">{{ mv.name }}</td>
+          <td class="text-capitalize small">{{ mv.algorithm.replace('_', ' ') }}</td>
+          <td>{{ "%.2f%%"|format(m.accuracy * 100) if m else "—" }}</td>
+          <td>{{ "%.2f%%"|format(m.precision * 100) if m else "—" }}</td>
+          <td>{{ "%.2f%%"|format(m.recall * 100) if m else "—" }}</td>
+          <td>{{ "%.2f%%"|format(m.f1 * 100) if m else "—" }}</td>
+          <td>{{ "%.3f"|format(m.roc_auc) if m and m.roc_auc else "—" }}</td>
+          <td>
+            <span class="badge {% if mv.status == 'active' %}bg-success{% elif mv.status == 'inactive' %}bg-secondary{% else %}bg-primary-subtle text-primary{% endif %}">
+              {{ mv.status }}
+            </span>
+          </td>
+          <td class="d-flex gap-1">
+            <a href="{{ url_for('web.admin_results', model_id=mv.id) }}" class="btn btn-outline-primary btn-sm">Results</a>
+            <form method="POST">
+              <input type="hidden" name="model_id" value="{{ mv.id }}" />
+              <input type="hidden" name="status" value="{{ 'inactive' if mv.status == 'active' else 'active' }}" />
+              <button class="btn btn-sm {% if mv.status == 'active' %}btn-outline-warning{% else %}btn-outline-success{% endif %}">
+                {{ 'Deactivate' if mv.status == 'active' else 'Activate' }}
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="text-center text-muted py-4">No trained models yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if rows %}
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Algorithm Accuracy &amp; F1-Score Comparison</h2>
+  <canvas id="compareChart" height="100"></canvas>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if rows %}
+<script>
+const styles = getComputedStyle(document.documentElement);
+new Chart(document.getElementById('compareChart'), {
+  type: 'bar',
+  data: {
+    labels: [{% for mv, m in rows %}'{{ mv.name }}',{% endfor %}],
+    datasets: [
+      {
+        label: 'Accuracy (%)',
+        data: [{% for mv, m in rows %}{{ (m.accuracy * 100)|round(2) if m else 0 }},{% endfor %}],
+        backgroundColor: styles.getPropertyValue('--primary').trim()
+      },
+      {
+        label: 'F1-Score (%)',
+        data: [{% for mv, m in rows %}{{ (m.f1 * 100)|round(2) if m else 0 }},{% endfor %}],
+        backgroundColor: styles.getPropertyValue('--secondary').trim()
+      }
+    ]
+  },
+  options: { scales: { y: { beginAtZero: true, max: 100 } } }
+});
+</script>
+{% endif %}
+{% endblock %}

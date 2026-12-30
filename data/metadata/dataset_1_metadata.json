@@ -1,0 +1,45 @@
+{
+  "dataset_name": "SCM Primary Global Logistics Dataset",
+  "project_name": "Unified Blockchain Supply Chain + ML Prediction Platform",
+  "domain": "Logistics & Supply Chain Management (SCM)",
+  "filename": "scm_primary_logistics.csv",
+  "format": "CSV",
+  "num_records": 2000,
+  "num_features": 15,
+  "features": {
+    "shipment_id": "object",
+    "origin_region": "object",
+    "destination_region": "object",
+    "transport_mode": "object",
+    "carrier_tier": "object",
+    "blockchain_verified": "object",
+    "smart_contract_sla": "object",
+    "temperature_controlled": "object",
+    "distance_km": "float64",
+    "cargo_weight_kg": "float64",
+    "cargo_value_usd": "float64",
+    "customs_clearance_hours": "float64",
+    "weather_risk_index": "float64",
+    "port_congestion_index": "float64",
+    "lead_time_days": "int64"
+  },
+  "target_variable": "delay_risk",
+  "target_classes": [
+    "Critical Risk",
+    "Delayed",
+    "On-Time"
+  ],
+  "class_distribution": {
+    "On-Time": 1080,
+    "Delayed": 600,
+    "Critical Risk": 320
+  },
+  "missing_value_count": 0,
+  "duplicate_record_count": 0,
+  "data_generation_method": "Probabilistic domain-calibrated synthetic simulation with non-linear risk scoring",
+  "random_seed": 42,
+  "generation_timestamp": "2026-12-23T17:15:15.247282+00:00",
+  "synthetic_declaration": "Synthetic data generated for SCM blockchain & ML research and testing.",
+  "description": "Primary balanced global multi-modal supply chain logistics dataset (2,000 records).",
+  "known_limitations": "Synthetic distributions calibrated to domain assumptions; not sourced from live carrier telemetry."
+}
