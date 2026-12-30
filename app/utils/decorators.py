@@ -23,6 +23,18 @@ admin_required = role_required("admin")
 user_required = role_required("user", "sender", "transporter", "receiver", "admin")
 
 
+def dashboard_endpoint_for_role(role: str) -> str:
+    """Map a user role to its primary dashboard endpoint (with safe fallbacks)."""
+    mapping = {
+        "admin": "web.admin_dashboard",
+        "sender": "sender.dashboard",
+        "transporter": "web.user_dashboard",
+        "receiver": "web.user_dashboard",
+        "user": "web.user_dashboard",
+    }
+    return mapping.get((role or "").lower(), "web.user_dashboard")
+
+
 def web_login_required(*roles):
     """Session-based RBAC guard for server-rendered dashboard pages."""
     def deco(fn):
@@ -35,7 +47,7 @@ def web_login_required(*roles):
                 return redirect(url_for("web.login"))
             if roles and role not in roles:
                 flash("Access denied: insufficient permissions.", "danger")
-                return redirect(url_for("web.user_dashboard" if role == "user" else "web.admin_dashboard"))
+                return redirect(url_for(dashboard_endpoint_for_role(role)))
             return fn(*a, **kw)
         return wrapper
     return deco

@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+from eth_account import Account
 from solcx import compile_standard, get_installed_solc_versions, install_solc
 from web3 import Web3
 
@@ -37,12 +38,38 @@ def compile_and_deploy(provider_uri: str = None):
         print(f"Ganache not reachable at {uri}. ABI compiled; deploy skipped.")
         return None
 
-    acct = w3.eth.accounts[0]
+    admin_key = os.getenv("ADMIN_PRIVATE_KEY", "").strip()
     Contract = w3.eth.contract(abi=abi, bytecode=bytecode)
-    tx_hash = Contract.constructor().transact({"from": acct})
+    if admin_key:
+        acct = Account.from_key(admin_key)
+        deployer = acct.address
+        tx = Contract.constructor().build_transaction(
+            {
+                "from": deployer,
+                "nonce": w3.eth.get_transaction_count(deployer, "pending"),
+                "gas": 1500000,
+                "gasPrice": w3.eth.gas_price,
+                "chainId": w3.eth.chain_id,
+            }
+        )
+        signed = acct.sign_transaction(tx)
+        raw_tx = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+        tx_hash = w3.eth.send_raw_transaction(raw_tx)
+    else:
+        deployer = w3.eth.accounts[0]
+        tx_hash = Contract.constructor().transact({"from": deployer})
+
     receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
+    info = {
+        "contract_address": receipt.contractAddress,
+        "deployer_address": deployer,
+        "chain_id": w3.eth.chain_id,
+        "deployment_tx_hash": receipt.transactionHash.hex(),
+    }
+    (build_dir / "shipment_registry_deployment.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     print(f"SHIPMENT_REGISTRY_ADDRESS={receipt.contractAddress}")
-    return receipt.contractAddress
+    print(f"Deployer={deployer} ChainID={w3.eth.chain_id} TxHash={receipt.transactionHash.hex()}")
+    return info
 
 
 if __name__ == "__main__":

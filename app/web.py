@@ -38,7 +38,7 @@ from .services import auth_service
 from .services.dataset_service import upload_dataset, validate_csv_upload
 from .services.predict_service import convert_to_usd, predict_bulk, predict_single, resolve_distance_km
 from .tasks.training_tasks import run_training_pipeline
-from .utils.decorators import web_login_required
+from .utils.decorators import dashboard_endpoint_for_role, web_login_required
 
 web_bp = Blueprint("web", __name__)
 
@@ -118,7 +118,7 @@ def login():
         session["username"] = u.username
         _log_web_audit("WEB_LOGIN", "/login", {"role": u.role})
         flash(f"Welcome back, {u.username}.", "success")
-        return redirect(url_for("web.admin_dashboard" if u.role == "admin" else "web.user_dashboard"))
+        return redirect(url_for(dashboard_endpoint_for_role(u.role)))
     return render_template("auth/login.html")
 
 
@@ -148,7 +148,7 @@ def demo_login(role):
     session["username"] = u.username
     _log_web_audit("DEMO_LOGIN", f"/demo-login/{role}", {"email": target_email})
     flash(f"Signed in as Demo {u.role.title()} ({u.email}).", "info")
-    return redirect(url_for("web.admin_dashboard" if u.role == "admin" else "web.user_dashboard"))
+    return redirect(url_for(dashboard_endpoint_for_role(u.role)))
 
 
 @web_bp.route("/register", methods=["GET", "POST"])
@@ -159,7 +159,7 @@ def register():
         mobile = (request.form.get("mobile") or "").strip()
         pw = request.form.get("password") or ""
         role = (request.form.get("role") or "sender").strip().lower()
-        if role not in ("sender", "receiver"):
+        if role not in ("sender", "transporter", "receiver"):
             role = "sender"
         if not username or not email or len(pw) < 6:
             flash("Please provide username, valid email, and password (min 6 chars).", "danger")

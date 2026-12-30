@@ -7,11 +7,11 @@ GENESIS_EVENT_HASH = "0" * 64
 
 
 def _normalize_utc(ts: datetime) -> datetime:
-    """Normalize event timestamps to naive UTC so persisted DB values reproduce identical hashes."""
+    """Normalize event timestamps to naive UTC (second precision) so DB round-trips match."""
     if ts.tzinfo is not None:
         from datetime import timezone
         ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
-    return ts
+    return ts.replace(microsecond=0)
 
 
 def compute_shipment_event_hash(

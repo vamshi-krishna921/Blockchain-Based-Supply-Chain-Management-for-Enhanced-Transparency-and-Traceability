@@ -40,6 +40,14 @@
         <a class="nav-link {% if request.endpoint == 'web.admin_monitoring' %}active{% endif %}" href="{{ url_for('web.admin_monitoring') }}"><i class="bi bi-activity"></i> Monitoring &amp; Audit Logs</a>
         <a class="nav-link {% if request.endpoint == 'web.admin_settings' %}active{% endif %}" href="{{ url_for('web.admin_settings') }}"><i class="bi bi-gear"></i> Settings &amp; Profile</a>
       </nav>
+    {% elif session.get('user_role') == 'sender' %}
+      <div class="small text-uppercase opacity-50 px-2 mb-2" style="font-size: 0.72rem; letter-spacing: 0.08em;">SENDER PORTAL</div>
+      <nav class="nav flex-column mb-auto">
+        <a class="nav-link {% if request.endpoint == 'sender.dashboard' %}active{% endif %}" href="{{ url_for('sender.dashboard') }}"><i class="bi bi-speedometer2"></i> Sender Dashboard</a>
+        <a class="nav-link {% if request.endpoint == 'sender.create_shipment' %}active{% endif %}" href="{{ url_for('sender.create_shipment') }}"><i class="bi bi-plus-circle"></i> Create Shipment</a>
+        <a class="nav-link {% if request.endpoint == 'web.user_predict' %}active{% endif %}" href="{{ url_for('web.user_predict') }}"><i class="bi bi-magic"></i> Delay Risk Predictor</a>
+        <a class="nav-link {% if request.endpoint == 'web.user_profile' %}active{% endif %}" href="{{ url_for('web.user_profile') }}"><i class="bi bi-person-circle"></i> My Profile</a>
+      </nav>
     {% else %}
       <div class="small text-uppercase opacity-50 px-2 mb-2" style="font-size: 0.72rem; letter-spacing: 0.08em;">USER DASHBOARD</div>
       <nav class="nav flex-column mb-auto">

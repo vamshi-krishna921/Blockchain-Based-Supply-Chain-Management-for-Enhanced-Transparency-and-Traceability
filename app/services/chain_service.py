@@ -97,7 +97,8 @@ class ShipmentRegistryClient:
             raise ValueError("Expected 64-character SHA-256 hex digest")
         return bytes.fromhex(clean)
 
-    def submit_event(self, shipment_id: int, sequence_number: int, event_hash: str, gas: int = 300000):
+    def send_event_tx(self, shipment_id: int, sequence_number: int, event_hash: str, gas: int = 300000) -> str:
+        """Submit recordEvent transaction and immediately return its 0x tx hash."""
         b32 = self._to_bytes32(event_hash)
         fn = self.contract.functions.recordEvent(int(shipment_id), int(sequence_number), b32)
         if self.admin_key:
@@ -115,10 +116,25 @@ class ShipmentRegistryClient:
             txh = self.w3.eth.send_raw_transaction(raw_tx)
         else:
             txh = fn.transact({"from": self.w3.eth.accounts[0], "gas": gas})
-        rcpt = self.w3.eth.wait_for_transaction_receipt(txh, timeout=120)
+        tx_hex = txh.hex() if hasattr(txh, "hex") else str(txh)
+        return tx_hex if tx_hex.startswith("0x") else ("0x" + tx_hex)
+
+    def wait_for_receipt(self, tx_hex: str, timeout: int = 120):
+        rcpt = self.w3.eth.wait_for_transaction_receipt(tx_hex, timeout=timeout)
         if rcpt.status != 1:
-            raise RuntimeError(f"Transaction reverted: {txh.hex()}")
+            raise RuntimeError(f"Transaction reverted: {tx_hex}")
         return rcpt
+
+    def get_receipt_if_mined(self, tx_hex: str):
+        """Return transaction receipt if mined, else None if still pending."""
+        try:
+            return self.w3.eth.get_transaction_receipt(tx_hex)
+        except Exception:
+            return None
+
+    def submit_event(self, shipment_id: int, sequence_number: int, event_hash: str, gas: int = 300000):
+        tx_hex = self.send_event_tx(shipment_id, sequence_number, event_hash, gas=gas)
+        return self.wait_for_receipt(tx_hex)
 
     def verify_event(self, shipment_id: int, sequence_number: int, expected_hash: str) -> bool:
         b32 = self._to_bytes32(expected_hash)
@@ -137,9 +153,9 @@ def record_shipment_event(
     """Persist an append-only ShipmentEvent (PENDING) and anchor its SHA-256 hash on-chain."""
     from datetime import datetime, timezone
     from ..extensions import db
-    from ..models.shipment import GENESIS_EVENT_HASH, ShipmentEvent, compute_shipment_event_hash
+    from ..models.shipment import GENESIS_EVENT_HASH, ShipmentEvent, _normalize_utc, compute_shipment_event_hash
 
-    ts = (timestamp or datetime.now(timezone.utc)).replace(tzinfo=None)
+    ts = _normalize_utc(timestamp or datetime.now(timezone.utc))
     last_ev = (
         ShipmentEvent.query.filter_by(shipment_id=shipment_id)
         .order_by(ShipmentEvent.sequence_number.desc())
@@ -176,6 +192,11 @@ def record_shipment_event(
     return _anchor_existing_event(ev, registry=registry)
 
 
+def _is_timeout_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    return isinstance(exc, TimeoutError) or "timeexhausted" in name or "timeout" in name
+
+
 def _anchor_existing_event(ev, registry=None):
     from ..extensions import db
 
@@ -184,17 +205,50 @@ def _anchor_existing_event(ev, registry=None):
         db.session.commit()
         return ev
 
+    # Do not duplicate if already verified on-chain
     try:
-        rcpt = registry.submit_event(ev.shipment_id, ev.sequence_number, ev.event_hash)
-        tx_hex = rcpt.transactionHash.hex() if hasattr(rcpt.transactionHash, "hex") else str(rcpt.transactionHash)
-        if not tx_hex.startswith("0x"):
-            tx_hex = "0x" + tx_hex
+        if registry.verify_event(ev.shipment_id, ev.sequence_number, ev.event_hash):
+            ev.blockchain_status = "CONFIRMED"
+            db.session.commit()
+            return ev
+    except Exception:
+        pass
+
+    # If a tx_hash was already submitted and is PENDING, check receipt first
+    if ev.blockchain_tx_hash and ev.blockchain_status == "PENDING":
+        rcpt = registry.get_receipt_if_mined(ev.blockchain_tx_hash)
+        if rcpt is None:
+            return ev
+        if rcpt.status == 1:
+            ev.block_number = int(rcpt.blockNumber)
+            ev.blockchain_status = "CONFIRMED"
+            db.session.commit()
+            return ev
+        ev.blockchain_status = "FAILED"
+        db.session.commit()
+        return ev
+
+    try:
+        tx_hex = registry.send_event_tx(ev.shipment_id, ev.sequence_number, ev.event_hash)
         ev.blockchain_tx_hash = tx_hex
+        db.session.commit()
+    except Exception as exc:
+        logger.warning(f"Blockchain submission failed for event {ev.id}: {exc}")
+        ev.blockchain_status = "FAILED"
+        db.session.commit()
+        return ev
+
+    try:
+        rcpt = registry.wait_for_receipt(tx_hex)
         ev.block_number = int(rcpt.blockNumber)
         ev.blockchain_status = "CONFIRMED"
     except Exception as exc:
-        logger.warning(f"Blockchain anchoring failed for event {ev.id}: {exc}")
-        ev.blockchain_status = "FAILED"
+        if _is_timeout_error(exc):
+            logger.warning(f"Blockchain receipt timeout for event {ev.id}; keeping PENDING with tx_hash")
+            ev.blockchain_status = "PENDING"
+        else:
+            logger.warning(f"Blockchain execution failed for event {ev.id}: {exc}")
+            ev.blockchain_status = "FAILED"
     db.session.commit()
     return ev
 

@@ -2,6 +2,8 @@
 pragma solidity ^0.8.20;
 
 contract ShipmentEventRegistry {
+    address public owner;
+
     struct RecordedEvent {
         uint256 shipmentId;
         uint256 sequenceNumber;
@@ -20,11 +22,20 @@ contract ShipmentEventRegistry {
         uint256 timestamp
     );
 
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Only owner");
+        _;
+    }
+
+    constructor() {
+        owner = msg.sender;
+    }
+
     function recordEvent(
         uint256 shipmentId,
         uint256 sequenceNumber,
         bytes32 eventHash
-    ) external {
+    ) external onlyOwner {
         require(eventHash != bytes32(0), "Empty hash");
         require(sequenceNumber == lastSequence[shipmentId] + 1, "Invalid sequence");
 

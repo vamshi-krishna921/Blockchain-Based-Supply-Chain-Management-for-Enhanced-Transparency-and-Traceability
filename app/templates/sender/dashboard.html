@@ -1,0 +1,69 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Sender Dashboard — ChainPulse SCM{% endblock %}
+{% block page_title %}Sender Portal Dashboard{% endblock %}
+
+{% block content %}
+<div class="row g-3 mb-4">
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Total Shipments Created</div>
+      <div class="h3 fw-bold mb-0">{{ total_shipments }}</div>
+    </div>
+  </div>
+  <div class="col-md-5">
+    <div class="card p-3">
+      <div class="small text-muted mb-1">Shipments by Status</div>
+      <div class="d-flex flex-wrap gap-2">
+        {% for st, cnt in status_counts.items() %}
+          <span class="badge bg-primary-subtle text-primary">{{ st }}: {{ cnt }}</span>
+        {% else %}
+          <span class="small text-muted">No shipments yet</span>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card p-3 d-flex flex-column justify-content-center h-100">
+      <a href="{{ url_for('sender.create_shipment') }}" class="btn btn-primary btn-sm">
+        <i class="bi bi-plus-circle me-1"></i>Create Shipment
+      </a>
+    </div>
+  </div>
+</div>
+
+<div class="card p-3">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="h6 fw-bold mb-0">Recent Shipments</h2>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Tracking #</th>
+          <th>Source</th>
+          <th>Destination</th>
+          <th>Status</th>
+          <th>Created</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in shipments %}
+        <tr>
+          <td class="fw-semibold"><code>{{ s.tracking_number }}</code></td>
+          <td>{{ s.source }}</td>
+          <td>{{ s.destination }}</td>
+          <td><span class="badge bg-primary-subtle text-primary">{{ s.status }}</span></td>
+          <td class="small text-muted">{{ s.created_at.strftime('%Y-%m-%d %H:%M') if s.created_at else '—' }}</td>
+          <td class="text-end">
+            <a href="{{ url_for('sender.shipment_detail', sid=s.id) }}" class="btn btn-outline-primary btn-sm">View</a>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-4">No shipments created yet. Click <strong>Create Shipment</strong> to get started.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

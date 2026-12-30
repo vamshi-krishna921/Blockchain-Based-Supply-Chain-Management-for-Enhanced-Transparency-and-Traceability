@@ -26,11 +26,13 @@ def create_app(config_object=Config):
     from .api.system import bp as sys_bp
     from .api.training import bp as train_bp
     from .web import web_bp
+    from .sender import sender_bp
 
     for bp in (auth_bp, sc_bp, ds_bp, train_bp, models_bp, pred_bp, sys_bp):
         csrf.exempt(bp)
         app.register_blueprint(bp, url_prefix="/api")
     app.register_blueprint(web_bp)
+    app.register_blueprint(sender_bp)
 
     from .models.user import TokenBlocklist
 
@@ -101,6 +103,7 @@ def seed_demo_data(app):
     from .models.supplychain import ChainEvent, Product
     from .models.user import User
     from .services.dataset_service import register_existing_dataset
+    from .services.shipment_service import seed_sample_hubs
 
     # 1. Admin Demo Account
     admin = User.query.filter_by(email="admin@academicsuccess.com").first()
@@ -183,6 +186,8 @@ def seed_demo_data(app):
                                       from_address="demo_sender", to_address=owner,
                                       actor_role="sender", tx_hash=tx))
         db.session.commit()
+
+    seed_sample_hubs()
 
     # 5. Seed sample demo predictions for demo_user (clearly flagged is_demo=True)
     if Prediction.query.filter_by(user_id=demo_user.id).count() == 0:

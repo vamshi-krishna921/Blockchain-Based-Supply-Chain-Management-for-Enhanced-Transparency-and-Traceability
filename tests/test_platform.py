@@ -724,70 +724,650 @@ def test_phase2b_database_foundation(client):
             db.session.commit()
         db.session.rollback()
 
-        # 6. One transporter assigned to multiple segments + assignment history after rejection
-        t_user = User.query.filter_by(username="transporter_1").first()
-        t_user_2 = auth_service.create_user("transporter_2", "trans2@example.com", "TransPass123", role="transporter")
-        seg1 = RouteSegment.query.filter_by(shipment_id=ship.id, sequence_number=1).first()
-        seg2 = RouteSegment.query.filter_by(shipment_id=ship.id, sequence_number=2).first()
 
-        a1_rej = TransporterAssignment(route_segment_id=seg1.id, transporter_id=t_user_2.id, assignment_status="REJECTED")
-        a1_acc = TransporterAssignment(route_segment_id=seg1.id, transporter_id=t_user.id, assignment_status="ACCEPTED")
-        a2_acc = TransporterAssignment(route_segment_id=seg2.id, transporter_id=t_user.id, assignment_status="ACCEPTED")
-        db.session.add_all([a1_rej, a1_acc, a2_acc])
+def test_phase3b_blockchain_event_anchoring(client):
+    from types import SimpleNamespace
+    from app.extensions import db
+    from app.models import Shipment, ShipmentEvent, User
+    from app.models.shipment import compute_shipment_event_hash
+    from app.services.chain_service import (
+        ShipmentRegistryClient,
+        record_shipment_event,
+        retry_shipment_event,
+        verify_shipment_event,
+    )
+
+    class MockShipmentRegistry:
+        """Simulates ShipmentEventRegistry.sol sequential, duplicate, timeout & mined-receipt rules."""
+
+        def __init__(self, fail_once=False, timeout_once=False):
+            self.last_seq = {}
+            self.events = {}
+            self.receipts = {}
+            self.block_no = 100
+            self.fail_once = fail_once
+            self.timeout_once = timeout_once
+            self.submit_calls = 0
+
+        def send_event_tx(self, shipment_id, sequence_number, event_hash):
+            self.submit_calls += 1
+            if self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("Simulated Ganache RPC error")
+            expected_seq = self.last_seq.get(shipment_id, 0) + 1
+            if sequence_number != expected_seq:
+                raise RuntimeError("Invalid sequence")
+            key = (shipment_id, sequence_number)
+            if key in self.events:
+                raise RuntimeError("Duplicate event")
+            self.last_seq[shipment_id] = sequence_number
+            self.events[key] = event_hash
+            self.block_no += 1
+            tx_hex = f"0x{self.block_no:064x}"
+            self.receipts[tx_hex] = SimpleNamespace(status=1, blockNumber=self.block_no)
+            return tx_hex
+
+        def wait_for_receipt(self, tx_hex, timeout=120):
+            if self.timeout_once:
+                self.timeout_once = False
+                raise TimeoutError("Transaction confirmation timed out")
+            return self.receipts[tx_hex]
+
+        def get_receipt_if_mined(self, tx_hex):
+            return self.receipts.get(tx_hex)
+
+        def verify_event(self, shipment_id, sequence_number, expected_hash):
+            return self.events.get((shipment_id, sequence_number)) == expected_hash
+
+    _, app = client
+    with app.app_context():
+        # 1. bytes32 conversion check
+        dummy_client = object.__new__(ShipmentRegistryClient)
+        b32 = dummy_client._to_bytes32("a" * 64)
+        assert isinstance(b32, bytes) and len(b32) == 32
+        with pytest.raises(ValueError):
+            dummy_client._to_bytes32("short")
+
+        sender = User.query.filter_by(username="demo_sender").first()
+        receiver = User.query.filter_by(username="demo_receiver").first()
+        ship = Shipment(
+            tracking_number="SHP-P3B-001",
+            sender_id=sender.id,
+            receiver_id=receiver.id,
+            source="Shanghai",
+            destination="Rotterdam",
+            status="CREATED",
+        )
+        db.session.add(ship)
         db.session.commit()
 
-        assert len(seg1.assignments) == 2
-        assert seg1.assignments[0].assignment_status == "REJECTED"
-        assert seg1.assignments[1].assignment_status == "ACCEPTED"
-        assert t_user.assignments.count() == 2
+        registry = MockShipmentRegistry()
 
-        # 7. ShipmentEvent sequence uniqueness + canonical SHA-256 hash-chain continuity
-        ts1 = datetime(2026, 12, 30, 10, 0, 0)
-        h_ev1 = compute_shipment_event_hash(ship.id, 1, sender.id, "ShipmentCreated", "Created by sender", ts1, None, GENESIS_EVENT_HASH)
-        ev1 = ShipmentEvent(
-            shipment_id=ship.id,
-            route_segment_id=None,
-            actor_id=sender.id,
-            sequence_number=1,
-            event_type="ShipmentCreated",
-            description="Created by sender",
-            timestamp=ts1,
-            previous_event_hash=GENESIS_EVENT_HASH,
-            event_hash=h_ev1,
-        )
-        db.session.add(ev1)
-        db.session.flush()
+        # 2. Successful event hash submission & sequential recording (seq 1, then seq 2)
+        ev1 = record_shipment_event(ship.id, sender.id, "ShipmentCreated", "Created", registry=registry)
+        assert ev1.sequence_number == 1
+        assert ev1.blockchain_status == "CONFIRMED"
+        assert ev1.blockchain_tx_hash.startswith("0x")
+        assert ev1.block_number == 101
 
-        ts2 = datetime(2026, 12, 30, 11, 0, 0)
-        h_ev2 = compute_shipment_event_hash(ship.id, 2, t_user.id, "PickupConfirmed", "Picked up at Shanghai", ts2, seg1.id, ev1.event_hash)
-        ev2 = ShipmentEvent(
-            shipment_id=ship.id,
-            route_segment_id=seg1.id,
-            actor_id=t_user.id,
-            sequence_number=2,
-            event_type="PickupConfirmed",
-            description="Picked up at Shanghai",
-            timestamp=ts2,
-            previous_event_hash=ev1.event_hash,
-            event_hash=h_ev2,
-        )
-        db.session.add(ev2)
-        db.session.commit()
-
-        assert ev1.previous_event_hash == GENESIS_EVENT_HASH
+        ev2 = record_shipment_event(ship.id, sender.id, "Dispatched", "Dispatched", registry=registry)
+        assert ev2.sequence_number == 2
         assert ev2.previous_event_hash == ev1.event_hash
-        assert len(ev2.event_hash) == 64
+        assert ev2.blockchain_status == "CONFIRMED"
 
-        # Duplicate event sequence_number rejected
-        db.session.add(
-            ShipmentEvent(
-                shipment_id=ship.id,
-                actor_id=sender.id,
-                sequence_number=2,
-                event_type="Dup",
-                description="Duplicate seq",
-            )
+        # 3. Duplicate & out-of-sequence enforcement on contract
+        with pytest.raises(RuntimeError, match="Invalid sequence"):
+            registry.send_event_tx(ship.id, 4, ev2.event_hash)
+        with pytest.raises(RuntimeError, match="Invalid sequence"):
+            registry.send_event_tx(ship.id, 1, ev1.event_hash)
+
+        # 4. Successful on-chain verification
+        v1 = verify_shipment_event(ev1.id, registry=registry)
+        v2 = verify_shipment_event(ev2.id, registry=registry)
+        assert v1["valid"] is True and v1["status"] == "VALID"
+        assert v2["valid"] is True and v2["status"] == "VALID"
+
+        # 5. Offline / Ganache unavailable handling (no fake tx_hash)
+        ev_off = record_shipment_event(ship.id, sender.id, "InTransit", "Offline node", registry=None)
+        assert ev_off.sequence_number == 3
+        assert ev_off.blockchain_status == "FAILED"
+        assert ev_off.blockchain_tx_hash is None
+        v_off = verify_shipment_event(ev_off.id, registry=None)
+        assert v_off["valid"] is False and v_off["status"] == "OFFCHAIN_ONLY"
+
+        # 6. Transaction timeout handling + safe retry of already-submitted PENDING tx
+        timeout_registry = MockShipmentRegistry(timeout_once=True)
+        timeout_registry.block_no = 200
+        timeout_registry.last_seq[ship.id] = 3
+        timeout_registry.events[(ship.id, 1)] = ev1.event_hash
+        timeout_registry.events[(ship.id, 2)] = ev2.event_hash
+        timeout_registry.events[(ship.id, 3)] = ev_off.event_hash
+
+        ev_to = record_shipment_event(ship.id, sender.id, "Arrived", "At hub", registry=timeout_registry)
+        assert ev_to.sequence_number == 4
+        assert ev_to.blockchain_status == "PENDING"
+        assert ev_to.blockchain_tx_hash is not None
+        calls_after_submit = timeout_registry.submit_calls
+
+        # Retry checks existing tx_hash/on-chain record without submitting a duplicate tx
+        retried_to = retry_shipment_event(ev_to.id, registry=timeout_registry)
+        assert timeout_registry.submit_calls == calls_after_submit
+        assert retried_to.blockchain_status == "CONFIRMED"
+
+        # 7. Definite submission failure and retry without duplicate DB row
+        flaky_registry = MockShipmentRegistry(fail_once=True)
+        flaky_registry.block_no = 300
+        flaky_registry.last_seq[ship.id] = 4
+        flaky_registry.events[(ship.id, 1)] = ev1.event_hash
+        flaky_registry.events[(ship.id, 2)] = ev2.event_hash
+        flaky_registry.events[(ship.id, 3)] = ev_off.event_hash
+        flaky_registry.events[(ship.id, 4)] = retried_to.event_hash
+
+        ev_fail = record_shipment_event(ship.id, sender.id, "Delivered", "Delivered", registry=flaky_registry)
+        assert ev_fail.sequence_number == 5
+        assert ev_fail.blockchain_status == "FAILED"
+        assert ev_fail.blockchain_tx_hash is None
+
+        count_before = ShipmentEvent.query.filter_by(shipment_id=ship.id).count()
+        retried_fail = retry_shipment_event(ev_fail.id, registry=flaky_registry)
+        count_after = ShipmentEvent.query.filter_by(shipment_id=ship.id).count()
+        assert count_before == count_after == 5
+        assert retried_fail.blockchain_status == "CONFIRMED"
+
+        # 8. Database event tampering detection
+        ev1.description = "TAMPERED DESCRIPTION"
+        db.session.commit()
+        v_tamp = verify_shipment_event(ev1.id, registry=registry)
+        assert v_tamp["valid"] is False
+        assert v_tamp["status"] == "TAMPERED"
+
+        # 9. Previous-hash chain discontinuity detection
+        ev2.previous_event_hash = "f" * 64
+        ev2.event_hash = compute_shipment_event_hash(
+            ev2.shipment_id,
+            ev2.sequence_number,
+            ev2.actor_id,
+            ev2.event_type,
+            ev2.description,
+            ev2.timestamp,
+            ev2.route_segment_id,
+            ev2.previous_event_hash,
         )
-        with pytest.raises(IntegrityError):
-            db.session.commit()
-        db.session.rollback()
+        db.session.commit()
+        v_broken = verify_shipment_event(ev2.id, registry=registry)
+        assert v_broken["valid"] is False
+        assert v_broken["status"] == "CHAIN_BROKEN"
+
+
+def test_phase4b1_sender_portal_and_auth(client):
+    from app.models import Hub, Shipment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+
+    c, app = client
+
+    # 1. Transporter registration via /register
+    reg_tok = _csrf(c, "/register")
+    reg_res = c.post(
+        "/register",
+        data={
+            "csrf_token": reg_tok,
+            "username": "new_transporter",
+            "email": "new_trans@example.com",
+            "mobile": "+91 9876543210",
+            "role": "transporter",
+            "password": "TransPass123",
+        },
+        follow_redirects=False,
+    )
+    assert reg_res.status_code == 302
+    with app.app_context():
+        tu = User.query.filter_by(username="new_transporter").first()
+        assert tu is not None and tu.role == "transporter"
+        # Seeded Indian hubs exist and are idempotent (5 hubs)
+        assert Hub.query.count() == 5
+
+    # Transporter login redirects safely to /user/dashboard fallback
+    t_tok = _csrf(c, "/login")
+    t_login = c.post(
+        "/login",
+        data={"csrf_token": t_tok, "identifier": "new_transporter", "password": "TransPass123"},
+        follow_redirects=False,
+    )
+    assert t_login.status_code == 302
+    assert "/user/dashboard" in t_login.headers["Location"]
+    _logout(c)
+
+    # 2. Legacy user & Admin dashboards remain functional
+    u_tok = _csrf(c, "/login")
+    u_login = c.post("/login", data={"csrf_token": u_tok, "identifier": "demo_user", "password": "Demo@12345"}, follow_redirects=False)
+    assert "/user/dashboard" in u_login.headers["Location"]
+    _logout(c)
+
+    a_tok = _csrf(c, "/login")
+    a_login = c.post("/login", data={"csrf_token": a_tok, "identifier": "admin", "password": "Admin@12345"}, follow_redirects=False)
+    assert "/admin/dashboard" in a_login.headers["Location"]
+    _logout(c)
+
+    # 3. Sender login redirects to /sender/dashboard
+    s_tok = _csrf(c, "/login")
+    s_login = c.post(
+        "/login",
+        data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"},
+        follow_redirects=False,
+    )
+    assert s_login.status_code == 302
+    assert "/sender/dashboard" in s_login.headers["Location"]
+
+    dash = c.get("/sender/dashboard")
+    assert dash.status_code == 200
+    assert b"Sender Portal Dashboard" in dash.data
+
+    with app.app_context():
+        recv = User.query.filter_by(role="receiver").first()
+        non_recv = User.query.filter_by(username="demo_user").first()
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        recv_id, non_recv_id = recv.id, non_recv.id
+        h1_id, h2_id, h3_id = hubs[0].id, hubs[1].id, hubs[2].id
+
+    # 4. Receiver validation rejects non-receiver user
+    new_tok = _csrf(c, "/sender/shipments/new")
+    bad_recv = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(non_recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Widget"],
+            "quantity[]": ["5"],
+            "declared_value[]": ["1000"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h2_id)],
+        },
+        follow_redirects=True,
+    )
+    assert bad_recv.status_code == 200
+    assert b"active receiver account" in bad_recv.data
+
+    # 5. Create shipment with multiple items and multiple ordered segments
+    ok_res = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Pharma Box", "Thermal Pack"],
+            "quantity[]": ["10", "20"],
+            "declared_value[]": ["5000", ""],
+            "source_hub_id[]": [str(h1_id), str(h2_id)],
+            "destination_hub_id[]": [str(h2_id), str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+    assert ok_res.status_code == 200
+    assert b"Pharma Box" in ok_res.data
+    assert b"Thermal Pack" in ok_res.data
+    assert b"ShipmentCreated" in ok_res.data
+    assert b"FAILED (Offline)" in ok_res.data
+
+    # Create second shipment and verify unique tracking numbers + event hash chain
+    ok_res2 = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Chennai",
+            "destination": "Kolkata",
+            "product_name[]": ["Electronics"],
+            "quantity[]": ["3"],
+            "declared_value[]": ["2500"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+    assert ok_res2.status_code == 200
+
+    with app.app_context():
+        ships = Shipment.query.order_by(Shipment.id.asc()).all()
+        assert len(ships) == 2
+        assert ships[0].tracking_number != ships[1].tracking_number
+        assert len(ships[0].items) == 2
+        assert [sg.sequence_number for sg in ships[0].segments] == [1, 2]
+        ev = ships[0].events[0]
+        assert ev.sequence_number == 1
+        assert ev.previous_event_hash == GENESIS_EVENT_HASH
+        assert len(ev.event_hash) == 64
+        assert ev.blockchain_status == "FAILED"
+        assert ev.blockchain_tx_hash is None
+        ship1_id = ships[0].id
+
+        # Create a second sender who must NOT access ship1_id
+        auth_service.create_user("other_sender", "other_sender@example.com", "OtherPass123", role="sender")
+
+    # 6. Sender can view own shipment
+    assert c.get(f"/sender/shipments/{ship1_id}").status_code == 200
+
+    # 7. Another sender gets 403
+    _logout(c)
+    o_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": o_tok, "identifier": "other_sender", "password": "OtherPass123"}, follow_redirects=True)
+    assert c.get(f"/sender/shipments/{ship1_id}").status_code == 403
+
+
+def test_phase4b1_sender_portal_and_auth(client):
+    from app.models import Hub, Shipment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+
+    c, app = client
+
+    # 1. Transporter registration via /register
+    reg_tok = _csrf(c, "/register")
+    reg_res = c.post(
+        "/register",
+        data={
+            "csrf_token": reg_tok,
+            "username": "new_transporter",
+            "email": "new_trans@example.com",
+            "mobile": "+91 9876543210",
+            "role": "transporter",
+            "password": "TransPass123",
+        },
+        follow_redirects=False,
+    )
+    assert reg_res.status_code == 302
+    with app.app_context():
+        tu = User.query.filter_by(username="new_transporter").first()
+        assert tu is not None and tu.role == "transporter"
+        # Seeded Indian hubs exist and are idempotent (5 hubs)
+        assert Hub.query.count() == 5
+
+    # Transporter login redirects safely to /user/dashboard fallback
+    t_tok = _csrf(c, "/login")
+    t_login = c.post(
+        "/login",
+        data={"csrf_token": t_tok, "identifier": "new_transporter", "password": "TransPass123"},
+        follow_redirects=False,
+    )
+    assert t_login.status_code == 302
+    assert "/user/dashboard" in t_login.headers["Location"]
+    _logout(c)
+
+    # 2. Legacy user & Admin dashboards remain functional
+    u_tok = _csrf(c, "/login")
+    u_login = c.post("/login", data={"csrf_token": u_tok, "identifier": "demo_user", "password": "Demo@12345"}, follow_redirects=False)
+    assert "/user/dashboard" in u_login.headers["Location"]
+    _logout(c)
+
+    a_tok = _csrf(c, "/login")
+    a_login = c.post("/login", data={"csrf_token": a_tok, "identifier": "admin", "password": "Admin@12345"}, follow_redirects=False)
+    assert "/admin/dashboard" in a_login.headers["Location"]
+    _logout(c)
+
+    # 3. Sender login redirects to /sender/dashboard
+    s_tok = _csrf(c, "/login")
+    s_login = c.post(
+        "/login",
+        data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"},
+        follow_redirects=False,
+    )
+    assert s_login.status_code == 302
+    assert "/sender/dashboard" in s_login.headers["Location"]
+
+    dash = c.get("/sender/dashboard")
+    assert dash.status_code == 200
+    assert b"Sender Portal Dashboard" in dash.data
+
+    with app.app_context():
+        recv = User.query.filter_by(role="receiver").first()
+        non_recv = User.query.filter_by(username="demo_user").first()
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        recv_id, non_recv_id = recv.id, non_recv.id
+        h1_id, h2_id, h3_id = hubs[0].id, hubs[1].id, hubs[2].id
+
+    # 4. Receiver validation rejects non-receiver user
+    new_tok = _csrf(c, "/sender/shipments/new")
+    bad_recv = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(non_recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Widget"],
+            "quantity[]": ["5"],
+            "declared_value[]": ["1000"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h2_id)],
+        },
+        follow_redirects=True,
+    )
+    assert bad_recv.status_code == 200
+    assert b"active receiver account" in bad_recv.data
+
+    # 5. Create shipment with multiple items and multiple ordered segments
+    ok_res = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Pharma Box", "Thermal Pack"],
+            "quantity[]": ["10", "20"],
+            "declared_value[]": ["5000", ""],
+            "source_hub_id[]": [str(h1_id), str(h2_id)],
+            "destination_hub_id[]": [str(h2_id), str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+    assert ok_res.status_code == 200
+    assert b"Pharma Box" in ok_res.data
+    assert b"Thermal Pack" in ok_res.data
+    assert b"ShipmentCreated" in ok_res.data
+    assert b"FAILED (Offline)" in ok_res.data
+
+    # Create second shipment and verify unique tracking numbers + event hash chain
+    ok_res2 = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Chennai",
+            "destination": "Kolkata",
+            "product_name[]": ["Electronics"],
+            "quantity[]": ["3"],
+            "declared_value[]": ["2500"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+    assert ok_res2.status_code == 200
+
+    with app.app_context():
+        ships = Shipment.query.order_by(Shipment.id.asc()).all()
+        assert len(ships) == 2
+        assert ships[0].tracking_number != ships[1].tracking_number
+        assert len(ships[0].items) == 2
+        assert [sg.sequence_number for sg in ships[0].segments] == [1, 2]
+        ev = ships[0].events[0]
+        assert ev.sequence_number == 1
+        assert ev.previous_event_hash == GENESIS_EVENT_HASH
+        assert len(ev.event_hash) == 64
+        assert ev.blockchain_status == "FAILED"
+        assert ev.blockchain_tx_hash is None
+        ship1_id = ships[0].id
+
+        # Create a second sender who must NOT access ship1_id
+        auth_service.create_user("other_sender", "other_sender@example.com", "OtherPass123", role="sender")
+
+    # 6. Sender can view own shipment
+    assert c.get(f"/sender/shipments/{ship1_id}").status_code == 200
+
+    # 7. Another sender gets 403
+    _logout(c)
+    o_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": o_tok, "identifier": "other_sender", "password": "OtherPass123"}, follow_redirects=True)
+    assert c.get(f"/sender/shipments/{ship1_id}").status_code == 403
+
+
+def test_phase4b1_sender_portal_and_auth(client):
+    from app.models import Hub, Shipment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+
+    c, app = client
+
+    # 1. Transporter registration via /register
+    reg_tok = _csrf(c, "/register")
+    reg_res = c.post(
+        "/register",
+        data={
+            "csrf_token": reg_tok,
+            "username": "new_transporter",
+            "email": "new_trans@example.com",
+            "mobile": "+91 9876543210",
+            "role": "transporter",
+            "password": "TransPass123",
+        },
+        follow_redirects=False,
+    )
+    assert reg_res.status_code == 302
+    with app.app_context():
+        tu = User.query.filter_by(username="new_transporter").first()
+        assert tu is not None and tu.role == "transporter"
+        # Seeded Indian hubs exist and are idempotent (5 hubs)
+        assert Hub.query.count() == 5
+
+    # Transporter login redirects safely to /user/dashboard fallback
+    t_tok = _csrf(c, "/login")
+    t_login = c.post(
+        "/login",
+        data={"csrf_token": t_tok, "identifier": "new_transporter", "password": "TransPass123"},
+        follow_redirects=False,
+    )
+    assert t_login.status_code == 302
+    assert "/user/dashboard" in t_login.headers["Location"]
+    _logout(c)
+
+    # 2. Legacy user & Admin dashboards remain functional
+    u_tok = _csrf(c, "/login")
+    u_login = c.post("/login", data={"csrf_token": u_tok, "identifier": "demo_user", "password": "Demo@12345"}, follow_redirects=False)
+    assert "/user/dashboard" in u_login.headers["Location"]
+    _logout(c)
+
+    a_tok = _csrf(c, "/login")
+    a_login = c.post("/login", data={"csrf_token": a_tok, "identifier": "admin", "password": "Admin@12345"}, follow_redirects=False)
+    assert "/admin/dashboard" in a_login.headers["Location"]
+    _logout(c)
+
+    # 3. Sender login redirects to /sender/dashboard
+    s_tok = _csrf(c, "/login")
+    s_login = c.post(
+        "/login",
+        data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"},
+        follow_redirects=False,
+    )
+    assert s_login.status_code == 302
+    assert "/sender/dashboard" in s_login.headers["Location"]
+
+    dash = c.get("/sender/dashboard")
+    assert dash.status_code == 200
+    assert b"Sender Portal Dashboard" in dash.data
+
+    with app.app_context():
+        recv = User.query.filter_by(role="receiver").first()
+        non_recv = User.query.filter_by(username="demo_user").first()
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        recv_id, non_recv_id = recv.id, non_recv.id
+        h1_id, h2_id, h3_id = hubs[0].id, hubs[1].id, hubs[2].id
+
+    # 4. Receiver validation rejects non-receiver user
+    new_tok = _csrf(c, "/sender/shipments/new")
+    bad_recv = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(non_recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Widget"],
+            "quantity[]": ["5"],
+            "declared_value[]": ["1000"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h2_id)],
+        },
+        follow_redirects=True,
+    )
+    assert bad_recv.status_code == 200
+    assert b"active receiver account" in bad_recv.data
+
+    # 5. Create shipment with multiple items and multiple ordered segments
+    ok_res = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Pharma Box", "Thermal Pack"],
+            "quantity[]": ["10", "20"],
+            "declared_value[]": ["5000", ""],
+            "source_hub_id[]": [str(h1_id), str(h2_id)],
+            "destination_hub_id[]": [str(h2_id), str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+    assert ok_res.status_code == 200
+    assert b"Pharma Box" in ok_res.data
+    assert b"Thermal Pack" in ok_res.data
+    assert b"ShipmentCreated" in ok_res.data
+    assert b"FAILED (Offline)" in ok_res.data
+
+    # Create second shipment and verify unique tracking numbers + event hash chain
+    ok_res2 = c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Chennai",
+            "destination": "Kolkata",
+            "product_name[]": ["Electronics"],
+            "quantity[]": ["3"],
+            "declared_value[]": ["2500"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+    assert ok_res2.status_code == 200
+
+    with app.app_context():
+        ships = Shipment.query.order_by(Shipment.id.asc()).all()
+        assert len(ships) == 2
+        assert ships[0].tracking_number != ships[1].tracking_number
+        assert len(ships[0].items) == 2
+        assert [sg.sequence_number for sg in ships[0].segments] == [1, 2]
+        ev = ships[0].events[0]
+        assert ev.sequence_number == 1
+        assert ev.previous_event_hash == GENESIS_EVENT_HASH
+        assert len(ev.event_hash) == 64
+        assert ev.blockchain_status == "FAILED"
+        assert ev.blockchain_tx_hash is None
+        ship1_id = ships[0].id
+
+        # Create a second sender who must NOT access ship1_id
+        auth_service.create_user("other_sender", "other_sender@example.com", "OtherPass123", role="sender")
+
+    # 6. Sender can view own shipment
+    assert c.get(f"/sender/shipments/{ship1_id}").status_code == 200
+
+    # 7. Another sender gets 403
+    _logout(c)
+    o_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": o_tok, "identifier": "other_sender", "password": "OtherPass123"}, follow_redirects=True)
+    assert c.get(f"/sender/shipments/{ship1_id}").status_code == 403

@@ -1,0 +1,89 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Shipment {{ shipment.tracking_number }} — ChainPulse SCM{% endblock %}
+{% block page_title %}Shipment Details: {{ shipment.tracking_number }}{% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <div class="row g-3">
+    <div class="col-md-3"><div class="small text-muted">Tracking Number</div><div class="fw-bold"><code>{{ shipment.tracking_number }}</code></div></div>
+    <div class="col-md-3"><div class="small text-muted">Route</div><div class="fw-semibold">{{ shipment.source }} &rarr; {{ shipment.destination }}</div></div>
+    <div class="col-md-3"><div class="small text-muted">Receiver</div><div>{{ shipment.receiver.username if shipment.receiver else '—' }}</div></div>
+    <div class="col-md-3"><div class="small text-muted">Status</div><span class="badge bg-primary-subtle text-primary">{{ shipment.status }}</span></div>
+  </div>
+</div>
+
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-3">Shipment Items</h2>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>Product</th><th>Qty</th><th>Declared Value</th></tr></thead>
+          <tbody>
+            {% for it in shipment.items %}
+            <tr>
+              <td>{{ it.product_name }}</td>
+              <td>{{ it.quantity }}</td>
+              <td>{{ "%.2f"|format(it.declared_value) if it.declared_value is not none else "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-3">Ordered Route Segments</h2>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>#</th><th>Source Hub</th><th>Destination Hub</th><th>Status</th></tr></thead>
+          <tbody>
+            {% for seg in shipment.segments %}
+            <tr>
+              <td>{{ seg.sequence_number }}</td>
+              <td>{{ seg.source_hub.hub_name }} ({{ seg.source_hub.city }})</td>
+              <td>{{ seg.destination_hub.hub_name }} ({{ seg.destination_hub.city }})</td>
+              <td><span class="badge bg-secondary-subtle text-secondary">{{ seg.status }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Immutable Event Timeline &amp; Blockchain Anchoring</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Seq</th><th>Event</th><th>Description</th><th>Event Hash</th><th>Blockchain Status</th><th>Tx Hash</th><th>Time</th></tr></thead>
+      <tbody>
+        {% for ev in shipment.events %}
+        <tr>
+          <td>#{{ ev.sequence_number }}</td>
+          <td><span class="badge bg-info-subtle text-info">{{ ev.event_type }}</span></td>
+          <td class="small">{{ ev.description }}</td>
+          <td><code class="small">{{ ev.event_hash[:14] if ev.event_hash else '—' }}...</code></td>
+          <td>
+            {% if ev.blockchain_status == 'CONFIRMED' %}
+              <span class="badge bg-success">CONFIRMED</span>
+            {% elif ev.blockchain_status == 'PENDING' %}
+              <span class="badge bg-warning text-dark">PENDING</span>
+            {% else %}
+              <span class="badge bg-danger">FAILED (Offline)</span>
+            {% endif %}
+          </td>
+          <td><code class="small">{{ ev.blockchain_tx_hash[:14] ~ '...' if ev.blockchain_tx_hash else 'N/A' }}</code></td>
+          <td class="small text-muted">{{ ev.timestamp.strftime('%Y-%m-%d %H:%M') }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted py-3">No events recorded yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
