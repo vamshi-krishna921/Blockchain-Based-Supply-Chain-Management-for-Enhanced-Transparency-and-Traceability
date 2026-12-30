@@ -27,12 +27,16 @@ def create_app(config_object=Config):
     from .api.training import bp as train_bp
     from .web import web_bp
     from .sender import sender_bp
+    from .transporter import transporter_bp
+    from .receiver import receiver_bp
 
     for bp in (auth_bp, sc_bp, ds_bp, train_bp, models_bp, pred_bp, sys_bp):
         csrf.exempt(bp)
         app.register_blueprint(bp, url_prefix="/api")
     app.register_blueprint(web_bp)
     app.register_blueprint(sender_bp)
+    app.register_blueprint(transporter_bp)
+    app.register_blueprint(receiver_bp)
 
     from .models.user import TokenBlocklist
 
@@ -155,6 +159,18 @@ def seed_demo_data(app):
         )
         demo_receiver.set_password("Receiver@12345")
         db.session.add(demo_receiver)
+
+    demo_transporter = User.query.filter_by(email="transporter@academicsuccess.com").first()
+    if not demo_transporter:
+        demo_transporter = User(
+            username="demo_transporter",
+            email="transporter@academicsuccess.com",
+            role="transporter",
+            wallet_address="0x79A5000000000000000000000000000000000005",
+            is_demo=True,
+        )
+        demo_transporter.set_password("Transporter@12345")
+        db.session.add(demo_transporter)
 
     db.session.commit()
 

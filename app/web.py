@@ -132,6 +132,7 @@ def demo_login(role):
     role_emails = {
         "admin": "admin@academicsuccess.com",
         "sender": "sender@academicsuccess.com",
+        "transporter": "transporter@academicsuccess.com",
         "receiver": "receiver@academicsuccess.com",
         "user": "demo@academicsuccess.com",
     }

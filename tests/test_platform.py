@@ -927,7 +927,7 @@ def test_phase4b1_sender_portal_and_auth(client):
         # Seeded Indian hubs exist and are idempotent (5 hubs)
         assert Hub.query.count() == 5
 
-    # Transporter login redirects safely to /user/dashboard fallback
+    # Transporter login redirects to /transporter/dashboard
     t_tok = _csrf(c, "/login")
     t_login = c.post(
         "/login",
@@ -935,7 +935,7 @@ def test_phase4b1_sender_portal_and_auth(client):
         follow_redirects=False,
     )
     assert t_login.status_code == 302
-    assert "/user/dashboard" in t_login.headers["Location"]
+    assert "/transporter/dashboard" in t_login.headers["Location"]
     _logout(c)
 
     # 2. Legacy user & Admin dashboards remain functional
@@ -1055,6 +1055,504 @@ def test_phase4b1_sender_portal_and_auth(client):
     o_tok = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": o_tok, "identifier": "other_sender", "password": "OtherPass123"}, follow_redirects=True)
     assert c.get(f"/sender/shipments/{ship1_id}").status_code == 403
+
+
+def test_phase4b2_transporter_portal(client):
+    from app.extensions import db
+    from app.models import Hub, Shipment, TransporterAssignment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+
+    c, app = client
+    with app.app_context():
+        t1 = auth_service.create_user("trans_p4b2_1", "tp4b2_1@example.com", "TransPass123", role="transporter")
+        t2 = auth_service.create_user("trans_p4b2_2", "tp4b2_2@example.com", "TransPass123", role="transporter")
+        recv = User.query.filter_by(role="receiver").first()
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        t1_id, t2_id, recv_id = t1.id, t2.id, recv.id
+        h1_id, h2_id = hubs[0].id, hubs[1].id
+
+    # Sender creates a shipment
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    new_tok = _csrf(c, "/sender/shipments/new")
+    c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "New Delhi",
+            "product_name[]": ["Medical Kit"],
+            "quantity[]": ["5"],
+            "declared_value[]": ["2500"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h2_id)],
+        },
+        follow_redirects=True,
+    )
+
+    with app.app_context():
+        ship = Shipment.query.order_by(Shipment.id.desc()).first()
+        ship_id = ship.id
+        seg_id = ship.segments[0].id
+
+    # Sender assigns Transporter 1 to Segment 1
+    asg_tok = _csrf(c, f"/sender/shipments/{ship_id}")
+    asg_res = c.post(
+        f"/sender/shipments/{ship_id}/assign",
+        data={"csrf_token": asg_tok, "segment_id": str(seg_id), "transporter_id": str(t1_id)},
+        follow_redirects=True,
+    )
+    assert asg_res.status_code == 200
+    assert b"Transporter assigned to segment." in asg_res.data
+    _logout(c)
+
+    with app.app_context():
+        a1_id = TransporterAssignment.query.filter_by(route_segment_id=seg_id, transporter_id=t1_id).first().id
+
+    # Transporter 1 logs in -> dashboard shows assignment
+    t1_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok, "identifier": "trans_p4b2_1", "password": "TransPass123"}, follow_redirects=True)
+    dash1 = c.get("/transporter/dashboard")
+    assert dash1.status_code == 200
+    assert b"Transporter Portal Dashboard" in dash1.data
+    assert b"PENDING" in dash1.data
+
+    # Reject without reason fails validation; reject with reason preserves row
+    det_tok = _csrf(c, f"/transporter/assignments/{a1_id}")
+    bad_rej = c.post(
+        f"/transporter/assignments/{a1_id}/respond",
+        data={"csrf_token": det_tok, "decision": "reject", "reason": ""},
+        follow_redirects=True,
+    )
+    assert b"rejection reason is required" in bad_rej.data
+
+    ok_rej = c.post(
+        f"/transporter/assignments/{a1_id}/respond",
+        data={"csrf_token": det_tok, "decision": "reject", "reason": "Truck under maintenance"},
+        follow_redirects=True,
+    )
+    assert b"Assignment marked as REJECTED." in ok_rej.data
+    _logout(c)
+
+    # Sender reassigns Segment 1 to Transporter 2 (preserving t1's REJECTED history)
+    s_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok2, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    asg_tok2 = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(
+        f"/sender/shipments/{ship_id}/assign",
+        data={"csrf_token": asg_tok2, "segment_id": str(seg_id), "transporter_id": str(t2_id)},
+        follow_redirects=True,
+    )
+    _logout(c)
+
+    with app.app_context():
+        all_asgs = TransporterAssignment.query.filter_by(route_segment_id=seg_id).order_by(TransporterAssignment.id.asc()).all()
+        assert len(all_asgs) == 2
+        assert all_asgs[0].assignment_status == "REJECTED"
+        assert all_asgs[1].assignment_status == "PENDING"
+        a2_id = all_asgs[1].id
+
+    # Transporter 1 cannot view t2's assignment or update t2's segment (403)
+    t1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok2, "identifier": "trans_p4b2_1", "password": "TransPass123"}, follow_redirects=True)
+    assert c.get(f"/transporter/assignments/{a2_id}").status_code == 403
+    t1_ev_tok = _csrf(c, "/transporter/dashboard")
+    assert c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t1_ev_tok, "event_type": "PickupConfirmed"},
+    ).status_code == 403
+    _logout(c)
+
+    # Transporter 2 logs in: cannot update milestone while PENDING
+    t2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok, "identifier": "trans_p4b2_2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok = _csrf(c, f"/transporter/assignments/{a2_id}")
+    assert c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+    ).status_code == 403
+
+    # Transporter 2 accepts and records milestones sequentially
+    acc_res = c.post(
+        f"/transporter/assignments/{a2_id}/respond",
+        data={"csrf_token": t2_det_tok, "decision": "accept"},
+        follow_redirects=True,
+    )
+    assert b"Assignment marked as ACCEPTED." in acc_res.data
+
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub"):
+        m_res = c.post(
+            f"/transporter/segments/{seg_id}/event",
+            data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": ev_name, "description": f"Note {ev_name}"},
+            follow_redirects=True,
+        )
+        assert ev_name.encode() in m_res.data
+
+    # Duplicate milestone is rejected
+    dup_res = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+        follow_redirects=True,
+    )
+    assert b"already been recorded" in dup_res.data
+
+    # Complete segment; further updates blocked
+    comp_res = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "SegmentCompleted"},
+        follow_redirects=True,
+    )
+    assert b"SegmentCompleted" in comp_res.data
+    after_comp = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "InTransit"},
+        follow_redirects=True,
+    )
+    assert b"Completed segments cannot be updated again" in after_comp.data
+
+    # Verify hash-chain continuity & honest offline blockchain status across all events
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        evs = ship.events
+        assert [e.sequence_number for e in evs] == list(range(1, len(evs) + 1))
+        assert evs[0].previous_event_hash == GENESIS_EVENT_HASH
+        for i in range(1, len(evs)):
+            assert evs[i].previous_event_hash == evs[i - 1].event_hash
+            assert evs[i].blockchain_status == "FAILED"
+            assert evs[i].blockchain_tx_hash is None
+
+
+def test_phase4b3_receiver_portal(client):
+    from types import SimpleNamespace
+    from app.extensions import db
+    from app.models import Hub, Shipment, User
+    from app.models.shipment import compute_shipment_event_hash
+    from app.services import auth_service
+    from app.services.shipment_service import (
+        assign_transporter_to_segment,
+        create_sender_shipment,
+        respond_to_assignment,
+        update_segment_milestone,
+    )
+
+    class MockChain:
+        def __init__(self):
+            self.events = {}
+            self.block_no = 500
+
+        def send_event_tx(self, shipment_id, sequence_number, event_hash):
+            self.block_no += 1
+            self.events[(shipment_id, sequence_number)] = event_hash
+            return f"0x{self.block_no:064x}"
+
+        def wait_for_receipt(self, tx_hex, timeout=120):
+            return SimpleNamespace(status=1, blockNumber=self.block_no)
+
+        def get_receipt_if_mined(self, tx_hex):
+            return SimpleNamespace(status=1, blockNumber=self.block_no)
+
+        def verify_event(self, shipment_id, sequence_number, expected_hash):
+            return self.events.get((shipment_id, sequence_number)) == expected_hash
+
+    c, app = client
+    with app.app_context():
+        sender = User.query.filter_by(username="demo_sender").first()
+        r1 = User.query.filter_by(username="demo_receiver").first()
+        r2 = auth_service.create_user("other_receiver", "other_recv@example.com", "RecvPass123", role="receiver")
+        tr = auth_service.create_user("recv_test_trans", "rtrans@example.com", "TransPass123", role="transporter")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+
+        # Shipment 1 for r1 (with mocked chain -> VALID)
+        mock_chain = MockChain()
+        app.shipment_chain = mock_chain
+        s1 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=r1.id,
+            source="Mumbai",
+            destination="Bengaluru",
+            items=[{"product_name": "MRI Coil", "quantity": 2, "declared_value": 15000}],
+            segments=[{"source_hub_id": hubs[0].id, "destination_hub_id": hubs[2].id}],
+            registry=mock_chain,
+        )
+        asg1 = assign_transporter_to_segment(s1.id, sender.id, s1.segments[0].id, tr.id, registry=mock_chain)
+        respond_to_assignment(asg1.id, tr.id, "accept", registry=mock_chain)
+
+        # Shipment 2 for r2 (to verify isolation)
+        s2 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=r2.id,
+            source="Chennai",
+            destination="Kolkata",
+            items=[{"product_name": "Server Rack", "quantity": 1, "declared_value": 9000}],
+            segments=[{"source_hub_id": hubs[3].id, "destination_hub_id": hubs[4].id}],
+            registry=None,
+        )
+        s1_id, s2_id = s1.id, s2.id
+        s1_seg_id, tr_id = s1.segments[0].id, tr.id
+        s1_track, s2_track = s1.tracking_number, s2.tracking_number
+
+    # 1. Receiver r1 logs in -> redirects to /receiver/dashboard & sees only s1
+    # Quick sanity check on transporter demo login redirect
+    dt_res = c.get("/demo-login/transporter", follow_redirects=False)
+    assert dt_res.status_code == 302
+    assert "/transporter/dashboard" in dt_res.headers["Location"]
+    _logout(c)
+
+    r_tok = _csrf(c, "/login")
+    r_login = c.post(
+        "/login",
+        data={"csrf_token": r_tok, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"},
+        follow_redirects=False,
+    )
+    assert r_login.status_code == 302
+    assert "/receiver/dashboard" in r_login.headers["Location"]
+
+    dash = c.get("/receiver/dashboard")
+    assert dash.status_code == 200
+    assert s1_track.encode() in dash.data
+    assert s2_track.encode() not in dash.data
+
+    # 2. r1 cannot access r2's shipment (403)
+    assert c.get(f"/receiver/shipments/{s2_id}").status_code == 403
+    conf_tok = _csrf(c, f"/receiver/shipments/{s1_id}")
+    assert c.post(f"/receiver/shipments/{s2_id}/confirm", data={"csrf_token": conf_tok}).status_code == 403
+
+    # 3. Tracking detail shows items, segments, assignments, and VALID verification
+    det = c.get(f"/receiver/shipments/{s1_id}")
+    assert det.status_code == 200
+    assert b"MRI Coil" in det.data
+    assert b"VALID" in det.data
+
+    # 4. Delivery confirmation blocked before all segments are COMPLETED
+    early_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Early"},
+        follow_redirects=True,
+    )
+    assert b"after all route segments are completed" in early_conf.data
+
+    # Complete segment, then confirm delivery -> DELIVERED + DeliveryConfirmed
+    with app.app_context():
+        update_segment_milestone(s1_seg_id, tr_id, "SegmentCompleted", "Arrived at Bengaluru", registry=app.shipment_chain)
+
+    ok_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Received intact"},
+        follow_redirects=True,
+    )
+    assert ok_conf.status_code == 200
+    assert b"Delivery confirmed for shipment" in ok_conf.data
+    assert b"DeliveryConfirmed" in ok_conf.data
+
+    # 5. Duplicate delivery confirmation blocked
+    dup_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Again"},
+        follow_redirects=True,
+    )
+    assert b"already been confirmed" in dup_conf.data
+
+    # 6. Offline verification status (OFFCHAIN_ONLY) for s2 when logged in as r2
+    _logout(c)
+    r2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r2_tok, "identifier": "other_receiver", "password": "RecvPass123"}, follow_redirects=True)
+    app.shipment_chain = None
+    det2 = c.get(f"/receiver/shipments/{s2_id}")
+    assert det2.status_code == 200
+    assert b"OFFCHAIN_ONLY" in det2.data
+
+    # 7. Tampered event & broken hash-chain detection on receiver tracking page
+    with app.app_context():
+        ship1 = db.session.get(Shipment, s1_id)
+        ev1 = ship1.events[0]
+        ev2 = ship1.events[1]
+        ev1.description = "TAMPERED_BY_DB"
+        ev2.previous_event_hash = "e" * 64
+        ev2.event_hash = compute_shipment_event_hash(
+            ev2.shipment_id,
+            ev2.sequence_number,
+            ev2.actor_id,
+            ev2.event_type,
+            ev2.description,
+            ev2.timestamp,
+            ev2.route_segment_id,
+            ev2.previous_event_hash,
+        )
+        db.session.commit()
+
+    _logout(c)
+    r1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r1_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    det_tamp = c.get(f"/receiver/shipments/{s1_id}")
+    assert b"TAMPERED" in det_tamp.data
+    assert b"CHAIN_BROKEN" in det_tamp.data
+
+
+def test_phase4c_e2e_multi_segment_lifecycle(client):
+    from app.extensions import db
+    from app.models import Hub, Shipment, TransporterAssignment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+    from app.services.shipment_service import verify_shipment_history
+
+    c, app = client
+    with app.app_context():
+        t1 = auth_service.create_user("e2e_t1", "e2e_t1@example.com", "TransPass123", role="transporter")
+        t2_rej = auth_service.create_user("e2e_t2_rej", "e2e_t2r@example.com", "TransPass123", role="transporter")
+        t2 = auth_service.create_user("e2e_t2", "e2e_t2@example.com", "TransPass123", role="transporter")
+        recv = User.query.filter_by(role="receiver").first()
+        other_recv = auth_service.create_user("e2e_other_recv", "e2e_or@example.com", "RecvPass123", role="receiver")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        t1_id, t2_rej_id, t2_id = t1.id, t2_rej.id, t2.id
+        recv_id, other_recv_id = recv.id, other_recv.id
+        h1_id, h2_id, h3_id = hubs[0].id, hubs[1].id, hubs[2].id
+
+    # A. Sender creates a 2-segment shipment with 2 items
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    new_tok = _csrf(c, "/sender/shipments/new")
+    c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Vaccine Batch A", "Cold Box"],
+            "quantity[]": ["50", "10"],
+            "declared_value[]": ["20000", "4000"],
+            "source_hub_id[]": [str(h1_id), str(h2_id)],
+            "destination_hub_id[]": [str(h2_id), str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+
+    with app.app_context():
+        ship = Shipment.query.order_by(Shipment.id.desc()).first()
+        assert ship.status == "CREATED"
+        assert len(ship.items) == 2
+        assert [sg.sequence_number for sg in ship.segments] == [1, 2]
+        assert ship.events[0].event_type == "ShipmentCreated"
+        ship_id = ship.id
+        seg1_id, seg2_id = ship.segments[0].id, ship.segments[1].id
+
+    # B. Assign t1 to Seg 1 and t2_rej to Seg 2
+    asg_tok = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok, "segment_id": str(seg1_id), "transporter_id": str(t1_id)}, follow_redirects=True)
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok, "segment_id": str(seg2_id), "transporter_id": str(t2_rej_id)}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        a1_id = TransporterAssignment.query.filter_by(route_segment_id=seg1_id, transporter_id=t1_id).first().id
+        a2_rej_id = TransporterAssignment.query.filter_by(route_segment_id=seg2_id, transporter_id=t2_rej_id).first().id
+
+    # C. t1 accepts Seg 1 -> shipment stays ASSIGNED because Seg 2 is still PENDING
+    t1_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok, "identifier": "e2e_t1", "password": "TransPass123"}, follow_redirects=True)
+    t1_det_tok = _csrf(c, f"/transporter/assignments/{a1_id}")
+    c.post(f"/transporter/assignments/{a1_id}/respond", data={"csrf_token": t1_det_tok, "decision": "accept"}, follow_redirects=True)
+    with app.app_context():
+        assert db.session.get(Shipment, ship_id).status == "ASSIGNED"
+
+    # t1 cannot access a2_rej or update Seg 2
+    assert c.get(f"/transporter/assignments/{a2_rej_id}").status_code == 403
+    assert c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t1_det_tok, "event_type": "PickupConfirmed"}).status_code == 403
+    _logout(c)
+
+    # D. t2_rej rejects Seg 2 -> Sender reassigns to t2 -> t2 accepts -> shipment becomes ACCEPTED
+    tr_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": tr_tok, "identifier": "e2e_t2_rej", "password": "TransPass123"}, follow_redirects=True)
+    tr_det_tok = _csrf(c, f"/transporter/assignments/{a2_rej_id}")
+    c.post(f"/transporter/assignments/{a2_rej_id}/respond", data={"csrf_token": tr_det_tok, "decision": "reject", "reason": "Route unavailable"}, follow_redirects=True)
+    _logout(c)
+
+    s_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok2, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    asg_tok2 = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok2, "segment_id": str(seg2_id), "transporter_id": str(t2_id)}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        seg2_asgs = TransporterAssignment.query.filter_by(route_segment_id=seg2_id).order_by(TransporterAssignment.id.asc()).all()
+        assert [a.assignment_status for a in seg2_asgs] == ["REJECTED", "PENDING"]
+        a2_id = seg2_asgs[1].id
+
+    t2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok = _csrf(c, f"/transporter/assignments/{a2_id}")
+    c.post(f"/transporter/assignments/{a2_id}/respond", data={"csrf_token": t2_det_tok, "decision": "accept"}, follow_redirects=True)
+    with app.app_context():
+        assert db.session.get(Shipment, ship_id).status == "ACCEPTED"
+
+    # t2 cannot start Seg 2 before Seg 1 is COMPLETED
+    early_seg2 = c.post(
+        f"/transporter/segments/{seg2_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+        follow_redirects=True,
+    )
+    assert b"Previous route segment must be completed" in early_seg2.data
+    _logout(c)
+
+    # E. t1 completes Seg 1 -> Seg 2 stays PENDING, shipment becomes IN_TRANSIT
+    t1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok2, "identifier": "e2e_t1", "password": "TransPass123"}, follow_redirects=True)
+    t1_det_tok2 = _csrf(c, f"/transporter/assignments/{a1_id}")
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
+        c.post(f"/transporter/segments/{seg1_id}/event", data={"csrf_token": t1_det_tok2, "assignment_id": str(a1_id), "event_type": ev_name}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        assert ship.segments[0].status == "COMPLETED"
+        assert ship.segments[1].status == "PENDING"
+        assert ship.status == "IN_TRANSIT"
+
+    # F. Receiver cannot confirm delivery while Seg 2 is incomplete; other receiver gets 403
+    r_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r_tok, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    r_det_tok = _csrf(c, f"/receiver/shipments/{ship_id}")
+    early_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok}, follow_redirects=True)
+    assert b"after all route segments are completed" in early_deliv.data
+    _logout(c)
+
+    or_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": or_tok, "identifier": "e2e_other_recv", "password": "RecvPass123"}, follow_redirects=True)
+    assert c.get(f"/receiver/shipments/{ship_id}").status_code == 403
+    _logout(c)
+
+    # G. t2 completes Seg 2 -> Receiver confirms delivery -> DELIVERED + full hash chain intact
+    t2_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok2, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok2 = _csrf(c, f"/transporter/assignments/{a2_id}")
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
+        c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t2_det_tok2, "assignment_id": str(a2_id), "event_type": ev_name}, follow_redirects=True)
+    _logout(c)
+
+    r_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    r_det_tok2 = _csrf(c, f"/receiver/shipments/{ship_id}")
+    ok_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok2, "comments": "All intact"}, follow_redirects=True)
+    assert b"Delivery confirmed for shipment" in ok_deliv.data
+
+    # Duplicate confirmation prevented
+    dup_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok2}, follow_redirects=True)
+    assert b"already been confirmed" in dup_deliv.data
+
+    # Verify complete hash-chain integrity & offline blockchain status
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        assert ship.status == "DELIVERED"
+        evs = ship.events
+        assert [e.sequence_number for e in evs] == list(range(1, len(evs) + 1))
+        assert evs[0].previous_event_hash == GENESIS_EVENT_HASH
+        for i in range(1, len(evs)):
+            assert evs[i].previous_event_hash == evs[i - 1].event_hash
+            assert evs[i].blockchain_status == "FAILED"
+            assert evs[i].blockchain_tx_hash is None
+        ver = verify_shipment_history(ship, registry=None)
+        assert all(v["checks"]["db_hash_matches"] and v["checks"]["sequence_continuous"] and v["checks"]["previous_hash_continuous"] for v in ver.values())
 
 
 def test_phase4b1_sender_portal_and_auth(client):
@@ -1085,7 +1583,7 @@ def test_phase4b1_sender_portal_and_auth(client):
         # Seeded Indian hubs exist and are idempotent (5 hubs)
         assert Hub.query.count() == 5
 
-    # Transporter login redirects safely to /user/dashboard fallback
+    # Transporter login redirects to /transporter/dashboard
     t_tok = _csrf(c, "/login")
     t_login = c.post(
         "/login",
@@ -1093,7 +1591,7 @@ def test_phase4b1_sender_portal_and_auth(client):
         follow_redirects=False,
     )
     assert t_login.status_code == 302
-    assert "/user/dashboard" in t_login.headers["Location"]
+    assert "/transporter/dashboard" in t_login.headers["Location"]
     _logout(c)
 
     # 2. Legacy user & Admin dashboards remain functional
@@ -1213,6 +1711,504 @@ def test_phase4b1_sender_portal_and_auth(client):
     o_tok = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": o_tok, "identifier": "other_sender", "password": "OtherPass123"}, follow_redirects=True)
     assert c.get(f"/sender/shipments/{ship1_id}").status_code == 403
+
+
+def test_phase4b2_transporter_portal(client):
+    from app.extensions import db
+    from app.models import Hub, Shipment, TransporterAssignment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+
+    c, app = client
+    with app.app_context():
+        t1 = auth_service.create_user("trans_p4b2_1", "tp4b2_1@example.com", "TransPass123", role="transporter")
+        t2 = auth_service.create_user("trans_p4b2_2", "tp4b2_2@example.com", "TransPass123", role="transporter")
+        recv = User.query.filter_by(role="receiver").first()
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        t1_id, t2_id, recv_id = t1.id, t2.id, recv.id
+        h1_id, h2_id = hubs[0].id, hubs[1].id
+
+    # Sender creates a shipment
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    new_tok = _csrf(c, "/sender/shipments/new")
+    c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "New Delhi",
+            "product_name[]": ["Medical Kit"],
+            "quantity[]": ["5"],
+            "declared_value[]": ["2500"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h2_id)],
+        },
+        follow_redirects=True,
+    )
+
+    with app.app_context():
+        ship = Shipment.query.order_by(Shipment.id.desc()).first()
+        ship_id = ship.id
+        seg_id = ship.segments[0].id
+
+    # Sender assigns Transporter 1 to Segment 1
+    asg_tok = _csrf(c, f"/sender/shipments/{ship_id}")
+    asg_res = c.post(
+        f"/sender/shipments/{ship_id}/assign",
+        data={"csrf_token": asg_tok, "segment_id": str(seg_id), "transporter_id": str(t1_id)},
+        follow_redirects=True,
+    )
+    assert asg_res.status_code == 200
+    assert b"Transporter assigned to segment." in asg_res.data
+    _logout(c)
+
+    with app.app_context():
+        a1_id = TransporterAssignment.query.filter_by(route_segment_id=seg_id, transporter_id=t1_id).first().id
+
+    # Transporter 1 logs in -> dashboard shows assignment
+    t1_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok, "identifier": "trans_p4b2_1", "password": "TransPass123"}, follow_redirects=True)
+    dash1 = c.get("/transporter/dashboard")
+    assert dash1.status_code == 200
+    assert b"Transporter Portal Dashboard" in dash1.data
+    assert b"PENDING" in dash1.data
+
+    # Reject without reason fails validation; reject with reason preserves row
+    det_tok = _csrf(c, f"/transporter/assignments/{a1_id}")
+    bad_rej = c.post(
+        f"/transporter/assignments/{a1_id}/respond",
+        data={"csrf_token": det_tok, "decision": "reject", "reason": ""},
+        follow_redirects=True,
+    )
+    assert b"rejection reason is required" in bad_rej.data
+
+    ok_rej = c.post(
+        f"/transporter/assignments/{a1_id}/respond",
+        data={"csrf_token": det_tok, "decision": "reject", "reason": "Truck under maintenance"},
+        follow_redirects=True,
+    )
+    assert b"Assignment marked as REJECTED." in ok_rej.data
+    _logout(c)
+
+    # Sender reassigns Segment 1 to Transporter 2 (preserving t1's REJECTED history)
+    s_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok2, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    asg_tok2 = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(
+        f"/sender/shipments/{ship_id}/assign",
+        data={"csrf_token": asg_tok2, "segment_id": str(seg_id), "transporter_id": str(t2_id)},
+        follow_redirects=True,
+    )
+    _logout(c)
+
+    with app.app_context():
+        all_asgs = TransporterAssignment.query.filter_by(route_segment_id=seg_id).order_by(TransporterAssignment.id.asc()).all()
+        assert len(all_asgs) == 2
+        assert all_asgs[0].assignment_status == "REJECTED"
+        assert all_asgs[1].assignment_status == "PENDING"
+        a2_id = all_asgs[1].id
+
+    # Transporter 1 cannot view t2's assignment or update t2's segment (403)
+    t1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok2, "identifier": "trans_p4b2_1", "password": "TransPass123"}, follow_redirects=True)
+    assert c.get(f"/transporter/assignments/{a2_id}").status_code == 403
+    t1_ev_tok = _csrf(c, "/transporter/dashboard")
+    assert c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t1_ev_tok, "event_type": "PickupConfirmed"},
+    ).status_code == 403
+    _logout(c)
+
+    # Transporter 2 logs in: cannot update milestone while PENDING
+    t2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok, "identifier": "trans_p4b2_2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok = _csrf(c, f"/transporter/assignments/{a2_id}")
+    assert c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+    ).status_code == 403
+
+    # Transporter 2 accepts and records milestones sequentially
+    acc_res = c.post(
+        f"/transporter/assignments/{a2_id}/respond",
+        data={"csrf_token": t2_det_tok, "decision": "accept"},
+        follow_redirects=True,
+    )
+    assert b"Assignment marked as ACCEPTED." in acc_res.data
+
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub"):
+        m_res = c.post(
+            f"/transporter/segments/{seg_id}/event",
+            data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": ev_name, "description": f"Note {ev_name}"},
+            follow_redirects=True,
+        )
+        assert ev_name.encode() in m_res.data
+
+    # Duplicate milestone is rejected
+    dup_res = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+        follow_redirects=True,
+    )
+    assert b"already been recorded" in dup_res.data
+
+    # Complete segment; further updates blocked
+    comp_res = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "SegmentCompleted"},
+        follow_redirects=True,
+    )
+    assert b"SegmentCompleted" in comp_res.data
+    after_comp = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "InTransit"},
+        follow_redirects=True,
+    )
+    assert b"Completed segments cannot be updated again" in after_comp.data
+
+    # Verify hash-chain continuity & honest offline blockchain status across all events
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        evs = ship.events
+        assert [e.sequence_number for e in evs] == list(range(1, len(evs) + 1))
+        assert evs[0].previous_event_hash == GENESIS_EVENT_HASH
+        for i in range(1, len(evs)):
+            assert evs[i].previous_event_hash == evs[i - 1].event_hash
+            assert evs[i].blockchain_status == "FAILED"
+            assert evs[i].blockchain_tx_hash is None
+
+
+def test_phase4b3_receiver_portal(client):
+    from types import SimpleNamespace
+    from app.extensions import db
+    from app.models import Hub, Shipment, User
+    from app.models.shipment import compute_shipment_event_hash
+    from app.services import auth_service
+    from app.services.shipment_service import (
+        assign_transporter_to_segment,
+        create_sender_shipment,
+        respond_to_assignment,
+        update_segment_milestone,
+    )
+
+    class MockChain:
+        def __init__(self):
+            self.events = {}
+            self.block_no = 500
+
+        def send_event_tx(self, shipment_id, sequence_number, event_hash):
+            self.block_no += 1
+            self.events[(shipment_id, sequence_number)] = event_hash
+            return f"0x{self.block_no:064x}"
+
+        def wait_for_receipt(self, tx_hex, timeout=120):
+            return SimpleNamespace(status=1, blockNumber=self.block_no)
+
+        def get_receipt_if_mined(self, tx_hex):
+            return SimpleNamespace(status=1, blockNumber=self.block_no)
+
+        def verify_event(self, shipment_id, sequence_number, expected_hash):
+            return self.events.get((shipment_id, sequence_number)) == expected_hash
+
+    c, app = client
+    with app.app_context():
+        sender = User.query.filter_by(username="demo_sender").first()
+        r1 = User.query.filter_by(username="demo_receiver").first()
+        r2 = auth_service.create_user("other_receiver", "other_recv@example.com", "RecvPass123", role="receiver")
+        tr = auth_service.create_user("recv_test_trans", "rtrans@example.com", "TransPass123", role="transporter")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+
+        # Shipment 1 for r1 (with mocked chain -> VALID)
+        mock_chain = MockChain()
+        app.shipment_chain = mock_chain
+        s1 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=r1.id,
+            source="Mumbai",
+            destination="Bengaluru",
+            items=[{"product_name": "MRI Coil", "quantity": 2, "declared_value": 15000}],
+            segments=[{"source_hub_id": hubs[0].id, "destination_hub_id": hubs[2].id}],
+            registry=mock_chain,
+        )
+        asg1 = assign_transporter_to_segment(s1.id, sender.id, s1.segments[0].id, tr.id, registry=mock_chain)
+        respond_to_assignment(asg1.id, tr.id, "accept", registry=mock_chain)
+
+        # Shipment 2 for r2 (to verify isolation)
+        s2 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=r2.id,
+            source="Chennai",
+            destination="Kolkata",
+            items=[{"product_name": "Server Rack", "quantity": 1, "declared_value": 9000}],
+            segments=[{"source_hub_id": hubs[3].id, "destination_hub_id": hubs[4].id}],
+            registry=None,
+        )
+        s1_id, s2_id = s1.id, s2.id
+        s1_seg_id, tr_id = s1.segments[0].id, tr.id
+        s1_track, s2_track = s1.tracking_number, s2.tracking_number
+
+    # 1. Receiver r1 logs in -> redirects to /receiver/dashboard & sees only s1
+    # Quick sanity check on transporter demo login redirect
+    dt_res = c.get("/demo-login/transporter", follow_redirects=False)
+    assert dt_res.status_code == 302
+    assert "/transporter/dashboard" in dt_res.headers["Location"]
+    _logout(c)
+
+    r_tok = _csrf(c, "/login")
+    r_login = c.post(
+        "/login",
+        data={"csrf_token": r_tok, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"},
+        follow_redirects=False,
+    )
+    assert r_login.status_code == 302
+    assert "/receiver/dashboard" in r_login.headers["Location"]
+
+    dash = c.get("/receiver/dashboard")
+    assert dash.status_code == 200
+    assert s1_track.encode() in dash.data
+    assert s2_track.encode() not in dash.data
+
+    # 2. r1 cannot access r2's shipment (403)
+    assert c.get(f"/receiver/shipments/{s2_id}").status_code == 403
+    conf_tok = _csrf(c, f"/receiver/shipments/{s1_id}")
+    assert c.post(f"/receiver/shipments/{s2_id}/confirm", data={"csrf_token": conf_tok}).status_code == 403
+
+    # 3. Tracking detail shows items, segments, assignments, and VALID verification
+    det = c.get(f"/receiver/shipments/{s1_id}")
+    assert det.status_code == 200
+    assert b"MRI Coil" in det.data
+    assert b"VALID" in det.data
+
+    # 4. Delivery confirmation blocked before all segments are COMPLETED
+    early_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Early"},
+        follow_redirects=True,
+    )
+    assert b"after all route segments are completed" in early_conf.data
+
+    # Complete segment, then confirm delivery -> DELIVERED + DeliveryConfirmed
+    with app.app_context():
+        update_segment_milestone(s1_seg_id, tr_id, "SegmentCompleted", "Arrived at Bengaluru", registry=app.shipment_chain)
+
+    ok_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Received intact"},
+        follow_redirects=True,
+    )
+    assert ok_conf.status_code == 200
+    assert b"Delivery confirmed for shipment" in ok_conf.data
+    assert b"DeliveryConfirmed" in ok_conf.data
+
+    # 5. Duplicate delivery confirmation blocked
+    dup_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Again"},
+        follow_redirects=True,
+    )
+    assert b"already been confirmed" in dup_conf.data
+
+    # 6. Offline verification status (OFFCHAIN_ONLY) for s2 when logged in as r2
+    _logout(c)
+    r2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r2_tok, "identifier": "other_receiver", "password": "RecvPass123"}, follow_redirects=True)
+    app.shipment_chain = None
+    det2 = c.get(f"/receiver/shipments/{s2_id}")
+    assert det2.status_code == 200
+    assert b"OFFCHAIN_ONLY" in det2.data
+
+    # 7. Tampered event & broken hash-chain detection on receiver tracking page
+    with app.app_context():
+        ship1 = db.session.get(Shipment, s1_id)
+        ev1 = ship1.events[0]
+        ev2 = ship1.events[1]
+        ev1.description = "TAMPERED_BY_DB"
+        ev2.previous_event_hash = "e" * 64
+        ev2.event_hash = compute_shipment_event_hash(
+            ev2.shipment_id,
+            ev2.sequence_number,
+            ev2.actor_id,
+            ev2.event_type,
+            ev2.description,
+            ev2.timestamp,
+            ev2.route_segment_id,
+            ev2.previous_event_hash,
+        )
+        db.session.commit()
+
+    _logout(c)
+    r1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r1_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    det_tamp = c.get(f"/receiver/shipments/{s1_id}")
+    assert b"TAMPERED" in det_tamp.data
+    assert b"CHAIN_BROKEN" in det_tamp.data
+
+
+def test_phase4c_e2e_multi_segment_lifecycle(client):
+    from app.extensions import db
+    from app.models import Hub, Shipment, TransporterAssignment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+    from app.services.shipment_service import verify_shipment_history
+
+    c, app = client
+    with app.app_context():
+        t1 = auth_service.create_user("e2e_t1", "e2e_t1@example.com", "TransPass123", role="transporter")
+        t2_rej = auth_service.create_user("e2e_t2_rej", "e2e_t2r@example.com", "TransPass123", role="transporter")
+        t2 = auth_service.create_user("e2e_t2", "e2e_t2@example.com", "TransPass123", role="transporter")
+        recv = User.query.filter_by(role="receiver").first()
+        other_recv = auth_service.create_user("e2e_other_recv", "e2e_or@example.com", "RecvPass123", role="receiver")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        t1_id, t2_rej_id, t2_id = t1.id, t2_rej.id, t2.id
+        recv_id, other_recv_id = recv.id, other_recv.id
+        h1_id, h2_id, h3_id = hubs[0].id, hubs[1].id, hubs[2].id
+
+    # A. Sender creates a 2-segment shipment with 2 items
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    new_tok = _csrf(c, "/sender/shipments/new")
+    c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Vaccine Batch A", "Cold Box"],
+            "quantity[]": ["50", "10"],
+            "declared_value[]": ["20000", "4000"],
+            "source_hub_id[]": [str(h1_id), str(h2_id)],
+            "destination_hub_id[]": [str(h2_id), str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+
+    with app.app_context():
+        ship = Shipment.query.order_by(Shipment.id.desc()).first()
+        assert ship.status == "CREATED"
+        assert len(ship.items) == 2
+        assert [sg.sequence_number for sg in ship.segments] == [1, 2]
+        assert ship.events[0].event_type == "ShipmentCreated"
+        ship_id = ship.id
+        seg1_id, seg2_id = ship.segments[0].id, ship.segments[1].id
+
+    # B. Assign t1 to Seg 1 and t2_rej to Seg 2
+    asg_tok = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok, "segment_id": str(seg1_id), "transporter_id": str(t1_id)}, follow_redirects=True)
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok, "segment_id": str(seg2_id), "transporter_id": str(t2_rej_id)}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        a1_id = TransporterAssignment.query.filter_by(route_segment_id=seg1_id, transporter_id=t1_id).first().id
+        a2_rej_id = TransporterAssignment.query.filter_by(route_segment_id=seg2_id, transporter_id=t2_rej_id).first().id
+
+    # C. t1 accepts Seg 1 -> shipment stays ASSIGNED because Seg 2 is still PENDING
+    t1_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok, "identifier": "e2e_t1", "password": "TransPass123"}, follow_redirects=True)
+    t1_det_tok = _csrf(c, f"/transporter/assignments/{a1_id}")
+    c.post(f"/transporter/assignments/{a1_id}/respond", data={"csrf_token": t1_det_tok, "decision": "accept"}, follow_redirects=True)
+    with app.app_context():
+        assert db.session.get(Shipment, ship_id).status == "ASSIGNED"
+
+    # t1 cannot access a2_rej or update Seg 2
+    assert c.get(f"/transporter/assignments/{a2_rej_id}").status_code == 403
+    assert c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t1_det_tok, "event_type": "PickupConfirmed"}).status_code == 403
+    _logout(c)
+
+    # D. t2_rej rejects Seg 2 -> Sender reassigns to t2 -> t2 accepts -> shipment becomes ACCEPTED
+    tr_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": tr_tok, "identifier": "e2e_t2_rej", "password": "TransPass123"}, follow_redirects=True)
+    tr_det_tok = _csrf(c, f"/transporter/assignments/{a2_rej_id}")
+    c.post(f"/transporter/assignments/{a2_rej_id}/respond", data={"csrf_token": tr_det_tok, "decision": "reject", "reason": "Route unavailable"}, follow_redirects=True)
+    _logout(c)
+
+    s_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok2, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    asg_tok2 = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok2, "segment_id": str(seg2_id), "transporter_id": str(t2_id)}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        seg2_asgs = TransporterAssignment.query.filter_by(route_segment_id=seg2_id).order_by(TransporterAssignment.id.asc()).all()
+        assert [a.assignment_status for a in seg2_asgs] == ["REJECTED", "PENDING"]
+        a2_id = seg2_asgs[1].id
+
+    t2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok = _csrf(c, f"/transporter/assignments/{a2_id}")
+    c.post(f"/transporter/assignments/{a2_id}/respond", data={"csrf_token": t2_det_tok, "decision": "accept"}, follow_redirects=True)
+    with app.app_context():
+        assert db.session.get(Shipment, ship_id).status == "ACCEPTED"
+
+    # t2 cannot start Seg 2 before Seg 1 is COMPLETED
+    early_seg2 = c.post(
+        f"/transporter/segments/{seg2_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+        follow_redirects=True,
+    )
+    assert b"Previous route segment must be completed" in early_seg2.data
+    _logout(c)
+
+    # E. t1 completes Seg 1 -> Seg 2 stays PENDING, shipment becomes IN_TRANSIT
+    t1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok2, "identifier": "e2e_t1", "password": "TransPass123"}, follow_redirects=True)
+    t1_det_tok2 = _csrf(c, f"/transporter/assignments/{a1_id}")
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
+        c.post(f"/transporter/segments/{seg1_id}/event", data={"csrf_token": t1_det_tok2, "assignment_id": str(a1_id), "event_type": ev_name}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        assert ship.segments[0].status == "COMPLETED"
+        assert ship.segments[1].status == "PENDING"
+        assert ship.status == "IN_TRANSIT"
+
+    # F. Receiver cannot confirm delivery while Seg 2 is incomplete; other receiver gets 403
+    r_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r_tok, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    r_det_tok = _csrf(c, f"/receiver/shipments/{ship_id}")
+    early_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok}, follow_redirects=True)
+    assert b"after all route segments are completed" in early_deliv.data
+    _logout(c)
+
+    or_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": or_tok, "identifier": "e2e_other_recv", "password": "RecvPass123"}, follow_redirects=True)
+    assert c.get(f"/receiver/shipments/{ship_id}").status_code == 403
+    _logout(c)
+
+    # G. t2 completes Seg 2 -> Receiver confirms delivery -> DELIVERED + full hash chain intact
+    t2_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok2, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok2 = _csrf(c, f"/transporter/assignments/{a2_id}")
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
+        c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t2_det_tok2, "assignment_id": str(a2_id), "event_type": ev_name}, follow_redirects=True)
+    _logout(c)
+
+    r_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    r_det_tok2 = _csrf(c, f"/receiver/shipments/{ship_id}")
+    ok_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok2, "comments": "All intact"}, follow_redirects=True)
+    assert b"Delivery confirmed for shipment" in ok_deliv.data
+
+    # Duplicate confirmation prevented
+    dup_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok2}, follow_redirects=True)
+    assert b"already been confirmed" in dup_deliv.data
+
+    # Verify complete hash-chain integrity & offline blockchain status
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        assert ship.status == "DELIVERED"
+        evs = ship.events
+        assert [e.sequence_number for e in evs] == list(range(1, len(evs) + 1))
+        assert evs[0].previous_event_hash == GENESIS_EVENT_HASH
+        for i in range(1, len(evs)):
+            assert evs[i].previous_event_hash == evs[i - 1].event_hash
+            assert evs[i].blockchain_status == "FAILED"
+            assert evs[i].blockchain_tx_hash is None
+        ver = verify_shipment_history(ship, registry=None)
+        assert all(v["checks"]["db_hash_matches"] and v["checks"]["sequence_continuous"] and v["checks"]["previous_hash_continuous"] for v in ver.values())
 
 
 def test_phase4b1_sender_portal_and_auth(client):
@@ -1243,7 +2239,7 @@ def test_phase4b1_sender_portal_and_auth(client):
         # Seeded Indian hubs exist and are idempotent (5 hubs)
         assert Hub.query.count() == 5
 
-    # Transporter login redirects safely to /user/dashboard fallback
+    # Transporter login redirects to /transporter/dashboard
     t_tok = _csrf(c, "/login")
     t_login = c.post(
         "/login",
@@ -1251,7 +2247,7 @@ def test_phase4b1_sender_portal_and_auth(client):
         follow_redirects=False,
     )
     assert t_login.status_code == 302
-    assert "/user/dashboard" in t_login.headers["Location"]
+    assert "/transporter/dashboard" in t_login.headers["Location"]
     _logout(c)
 
     # 2. Legacy user & Admin dashboards remain functional
@@ -1371,3 +2367,501 @@ def test_phase4b1_sender_portal_and_auth(client):
     o_tok = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": o_tok, "identifier": "other_sender", "password": "OtherPass123"}, follow_redirects=True)
     assert c.get(f"/sender/shipments/{ship1_id}").status_code == 403
+
+
+def test_phase4b2_transporter_portal(client):
+    from app.extensions import db
+    from app.models import Hub, Shipment, TransporterAssignment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+
+    c, app = client
+    with app.app_context():
+        t1 = auth_service.create_user("trans_p4b2_1", "tp4b2_1@example.com", "TransPass123", role="transporter")
+        t2 = auth_service.create_user("trans_p4b2_2", "tp4b2_2@example.com", "TransPass123", role="transporter")
+        recv = User.query.filter_by(role="receiver").first()
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        t1_id, t2_id, recv_id = t1.id, t2.id, recv.id
+        h1_id, h2_id = hubs[0].id, hubs[1].id
+
+    # Sender creates a shipment
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    new_tok = _csrf(c, "/sender/shipments/new")
+    c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "New Delhi",
+            "product_name[]": ["Medical Kit"],
+            "quantity[]": ["5"],
+            "declared_value[]": ["2500"],
+            "source_hub_id[]": [str(h1_id)],
+            "destination_hub_id[]": [str(h2_id)],
+        },
+        follow_redirects=True,
+    )
+
+    with app.app_context():
+        ship = Shipment.query.order_by(Shipment.id.desc()).first()
+        ship_id = ship.id
+        seg_id = ship.segments[0].id
+
+    # Sender assigns Transporter 1 to Segment 1
+    asg_tok = _csrf(c, f"/sender/shipments/{ship_id}")
+    asg_res = c.post(
+        f"/sender/shipments/{ship_id}/assign",
+        data={"csrf_token": asg_tok, "segment_id": str(seg_id), "transporter_id": str(t1_id)},
+        follow_redirects=True,
+    )
+    assert asg_res.status_code == 200
+    assert b"Transporter assigned to segment." in asg_res.data
+    _logout(c)
+
+    with app.app_context():
+        a1_id = TransporterAssignment.query.filter_by(route_segment_id=seg_id, transporter_id=t1_id).first().id
+
+    # Transporter 1 logs in -> dashboard shows assignment
+    t1_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok, "identifier": "trans_p4b2_1", "password": "TransPass123"}, follow_redirects=True)
+    dash1 = c.get("/transporter/dashboard")
+    assert dash1.status_code == 200
+    assert b"Transporter Portal Dashboard" in dash1.data
+    assert b"PENDING" in dash1.data
+
+    # Reject without reason fails validation; reject with reason preserves row
+    det_tok = _csrf(c, f"/transporter/assignments/{a1_id}")
+    bad_rej = c.post(
+        f"/transporter/assignments/{a1_id}/respond",
+        data={"csrf_token": det_tok, "decision": "reject", "reason": ""},
+        follow_redirects=True,
+    )
+    assert b"rejection reason is required" in bad_rej.data
+
+    ok_rej = c.post(
+        f"/transporter/assignments/{a1_id}/respond",
+        data={"csrf_token": det_tok, "decision": "reject", "reason": "Truck under maintenance"},
+        follow_redirects=True,
+    )
+    assert b"Assignment marked as REJECTED." in ok_rej.data
+    _logout(c)
+
+    # Sender reassigns Segment 1 to Transporter 2 (preserving t1's REJECTED history)
+    s_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok2, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    asg_tok2 = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(
+        f"/sender/shipments/{ship_id}/assign",
+        data={"csrf_token": asg_tok2, "segment_id": str(seg_id), "transporter_id": str(t2_id)},
+        follow_redirects=True,
+    )
+    _logout(c)
+
+    with app.app_context():
+        all_asgs = TransporterAssignment.query.filter_by(route_segment_id=seg_id).order_by(TransporterAssignment.id.asc()).all()
+        assert len(all_asgs) == 2
+        assert all_asgs[0].assignment_status == "REJECTED"
+        assert all_asgs[1].assignment_status == "PENDING"
+        a2_id = all_asgs[1].id
+
+    # Transporter 1 cannot view t2's assignment or update t2's segment (403)
+    t1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok2, "identifier": "trans_p4b2_1", "password": "TransPass123"}, follow_redirects=True)
+    assert c.get(f"/transporter/assignments/{a2_id}").status_code == 403
+    t1_ev_tok = _csrf(c, "/transporter/dashboard")
+    assert c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t1_ev_tok, "event_type": "PickupConfirmed"},
+    ).status_code == 403
+    _logout(c)
+
+    # Transporter 2 logs in: cannot update milestone while PENDING
+    t2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok, "identifier": "trans_p4b2_2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok = _csrf(c, f"/transporter/assignments/{a2_id}")
+    assert c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+    ).status_code == 403
+
+    # Transporter 2 accepts and records milestones sequentially
+    acc_res = c.post(
+        f"/transporter/assignments/{a2_id}/respond",
+        data={"csrf_token": t2_det_tok, "decision": "accept"},
+        follow_redirects=True,
+    )
+    assert b"Assignment marked as ACCEPTED." in acc_res.data
+
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub"):
+        m_res = c.post(
+            f"/transporter/segments/{seg_id}/event",
+            data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": ev_name, "description": f"Note {ev_name}"},
+            follow_redirects=True,
+        )
+        assert ev_name.encode() in m_res.data
+
+    # Duplicate milestone is rejected
+    dup_res = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+        follow_redirects=True,
+    )
+    assert b"already been recorded" in dup_res.data
+
+    # Complete segment; further updates blocked
+    comp_res = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "SegmentCompleted"},
+        follow_redirects=True,
+    )
+    assert b"SegmentCompleted" in comp_res.data
+    after_comp = c.post(
+        f"/transporter/segments/{seg_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "InTransit"},
+        follow_redirects=True,
+    )
+    assert b"Completed segments cannot be updated again" in after_comp.data
+
+    # Verify hash-chain continuity & honest offline blockchain status across all events
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        evs = ship.events
+        assert [e.sequence_number for e in evs] == list(range(1, len(evs) + 1))
+        assert evs[0].previous_event_hash == GENESIS_EVENT_HASH
+        for i in range(1, len(evs)):
+            assert evs[i].previous_event_hash == evs[i - 1].event_hash
+            assert evs[i].blockchain_status == "FAILED"
+            assert evs[i].blockchain_tx_hash is None
+
+
+def test_phase4b3_receiver_portal(client):
+    from types import SimpleNamespace
+    from app.extensions import db
+    from app.models import Hub, Shipment, User
+    from app.models.shipment import compute_shipment_event_hash
+    from app.services import auth_service
+    from app.services.shipment_service import (
+        assign_transporter_to_segment,
+        create_sender_shipment,
+        respond_to_assignment,
+        update_segment_milestone,
+    )
+
+    class MockChain:
+        def __init__(self):
+            self.events = {}
+            self.block_no = 500
+
+        def send_event_tx(self, shipment_id, sequence_number, event_hash):
+            self.block_no += 1
+            self.events[(shipment_id, sequence_number)] = event_hash
+            return f"0x{self.block_no:064x}"
+
+        def wait_for_receipt(self, tx_hex, timeout=120):
+            return SimpleNamespace(status=1, blockNumber=self.block_no)
+
+        def get_receipt_if_mined(self, tx_hex):
+            return SimpleNamespace(status=1, blockNumber=self.block_no)
+
+        def verify_event(self, shipment_id, sequence_number, expected_hash):
+            return self.events.get((shipment_id, sequence_number)) == expected_hash
+
+    c, app = client
+    with app.app_context():
+        sender = User.query.filter_by(username="demo_sender").first()
+        r1 = User.query.filter_by(username="demo_receiver").first()
+        r2 = auth_service.create_user("other_receiver", "other_recv@example.com", "RecvPass123", role="receiver")
+        tr = auth_service.create_user("recv_test_trans", "rtrans@example.com", "TransPass123", role="transporter")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+
+        # Shipment 1 for r1 (with mocked chain -> VALID)
+        mock_chain = MockChain()
+        app.shipment_chain = mock_chain
+        s1 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=r1.id,
+            source="Mumbai",
+            destination="Bengaluru",
+            items=[{"product_name": "MRI Coil", "quantity": 2, "declared_value": 15000}],
+            segments=[{"source_hub_id": hubs[0].id, "destination_hub_id": hubs[2].id}],
+            registry=mock_chain,
+        )
+        asg1 = assign_transporter_to_segment(s1.id, sender.id, s1.segments[0].id, tr.id, registry=mock_chain)
+        respond_to_assignment(asg1.id, tr.id, "accept", registry=mock_chain)
+
+        # Shipment 2 for r2 (to verify isolation)
+        s2 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=r2.id,
+            source="Chennai",
+            destination="Kolkata",
+            items=[{"product_name": "Server Rack", "quantity": 1, "declared_value": 9000}],
+            segments=[{"source_hub_id": hubs[3].id, "destination_hub_id": hubs[4].id}],
+            registry=None,
+        )
+        s1_id, s2_id = s1.id, s2.id
+        s1_seg_id, tr_id = s1.segments[0].id, tr.id
+        s1_track, s2_track = s1.tracking_number, s2.tracking_number
+
+    # 1. Receiver r1 logs in -> redirects to /receiver/dashboard & sees only s1
+    # Quick sanity check on transporter demo login redirect
+    dt_res = c.get("/demo-login/transporter", follow_redirects=False)
+    assert dt_res.status_code == 302
+    assert "/transporter/dashboard" in dt_res.headers["Location"]
+    _logout(c)
+
+    r_tok = _csrf(c, "/login")
+    r_login = c.post(
+        "/login",
+        data={"csrf_token": r_tok, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"},
+        follow_redirects=False,
+    )
+    assert r_login.status_code == 302
+    assert "/receiver/dashboard" in r_login.headers["Location"]
+
+    dash = c.get("/receiver/dashboard")
+    assert dash.status_code == 200
+    assert s1_track.encode() in dash.data
+    assert s2_track.encode() not in dash.data
+
+    # 2. r1 cannot access r2's shipment (403)
+    assert c.get(f"/receiver/shipments/{s2_id}").status_code == 403
+    conf_tok = _csrf(c, f"/receiver/shipments/{s1_id}")
+    assert c.post(f"/receiver/shipments/{s2_id}/confirm", data={"csrf_token": conf_tok}).status_code == 403
+
+    # 3. Tracking detail shows items, segments, assignments, and VALID verification
+    det = c.get(f"/receiver/shipments/{s1_id}")
+    assert det.status_code == 200
+    assert b"MRI Coil" in det.data
+    assert b"VALID" in det.data
+
+    # 4. Delivery confirmation blocked before all segments are COMPLETED
+    early_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Early"},
+        follow_redirects=True,
+    )
+    assert b"after all route segments are completed" in early_conf.data
+
+    # Complete segment, then confirm delivery -> DELIVERED + DeliveryConfirmed
+    with app.app_context():
+        update_segment_milestone(s1_seg_id, tr_id, "SegmentCompleted", "Arrived at Bengaluru", registry=app.shipment_chain)
+
+    ok_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Received intact"},
+        follow_redirects=True,
+    )
+    assert ok_conf.status_code == 200
+    assert b"Delivery confirmed for shipment" in ok_conf.data
+    assert b"DeliveryConfirmed" in ok_conf.data
+
+    # 5. Duplicate delivery confirmation blocked
+    dup_conf = c.post(
+        f"/receiver/shipments/{s1_id}/confirm",
+        data={"csrf_token": conf_tok, "comments": "Again"},
+        follow_redirects=True,
+    )
+    assert b"already been confirmed" in dup_conf.data
+
+    # 6. Offline verification status (OFFCHAIN_ONLY) for s2 when logged in as r2
+    _logout(c)
+    r2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r2_tok, "identifier": "other_receiver", "password": "RecvPass123"}, follow_redirects=True)
+    app.shipment_chain = None
+    det2 = c.get(f"/receiver/shipments/{s2_id}")
+    assert det2.status_code == 200
+    assert b"OFFCHAIN_ONLY" in det2.data
+
+    # 7. Tampered event & broken hash-chain detection on receiver tracking page
+    with app.app_context():
+        ship1 = db.session.get(Shipment, s1_id)
+        ev1 = ship1.events[0]
+        ev2 = ship1.events[1]
+        ev1.description = "TAMPERED_BY_DB"
+        ev2.previous_event_hash = "e" * 64
+        ev2.event_hash = compute_shipment_event_hash(
+            ev2.shipment_id,
+            ev2.sequence_number,
+            ev2.actor_id,
+            ev2.event_type,
+            ev2.description,
+            ev2.timestamp,
+            ev2.route_segment_id,
+            ev2.previous_event_hash,
+        )
+        db.session.commit()
+
+    _logout(c)
+    r1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r1_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    det_tamp = c.get(f"/receiver/shipments/{s1_id}")
+    assert b"TAMPERED" in det_tamp.data
+    assert b"CHAIN_BROKEN" in det_tamp.data
+
+
+def test_phase4c_e2e_multi_segment_lifecycle(client):
+    from app.extensions import db
+    from app.models import Hub, Shipment, TransporterAssignment, User
+    from app.models.shipment import GENESIS_EVENT_HASH
+    from app.services import auth_service
+    from app.services.shipment_service import verify_shipment_history
+
+    c, app = client
+    with app.app_context():
+        t1 = auth_service.create_user("e2e_t1", "e2e_t1@example.com", "TransPass123", role="transporter")
+        t2_rej = auth_service.create_user("e2e_t2_rej", "e2e_t2r@example.com", "TransPass123", role="transporter")
+        t2 = auth_service.create_user("e2e_t2", "e2e_t2@example.com", "TransPass123", role="transporter")
+        recv = User.query.filter_by(role="receiver").first()
+        other_recv = auth_service.create_user("e2e_other_recv", "e2e_or@example.com", "RecvPass123", role="receiver")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+        t1_id, t2_rej_id, t2_id = t1.id, t2_rej.id, t2.id
+        recv_id, other_recv_id = recv.id, other_recv.id
+        h1_id, h2_id, h3_id = hubs[0].id, hubs[1].id, hubs[2].id
+
+    # A. Sender creates a 2-segment shipment with 2 items
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    new_tok = _csrf(c, "/sender/shipments/new")
+    c.post(
+        "/sender/shipments/new",
+        data={
+            "csrf_token": new_tok,
+            "receiver_id": str(recv_id),
+            "source": "Mumbai",
+            "destination": "Bengaluru",
+            "product_name[]": ["Vaccine Batch A", "Cold Box"],
+            "quantity[]": ["50", "10"],
+            "declared_value[]": ["20000", "4000"],
+            "source_hub_id[]": [str(h1_id), str(h2_id)],
+            "destination_hub_id[]": [str(h2_id), str(h3_id)],
+        },
+        follow_redirects=True,
+    )
+
+    with app.app_context():
+        ship = Shipment.query.order_by(Shipment.id.desc()).first()
+        assert ship.status == "CREATED"
+        assert len(ship.items) == 2
+        assert [sg.sequence_number for sg in ship.segments] == [1, 2]
+        assert ship.events[0].event_type == "ShipmentCreated"
+        ship_id = ship.id
+        seg1_id, seg2_id = ship.segments[0].id, ship.segments[1].id
+
+    # B. Assign t1 to Seg 1 and t2_rej to Seg 2
+    asg_tok = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok, "segment_id": str(seg1_id), "transporter_id": str(t1_id)}, follow_redirects=True)
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok, "segment_id": str(seg2_id), "transporter_id": str(t2_rej_id)}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        a1_id = TransporterAssignment.query.filter_by(route_segment_id=seg1_id, transporter_id=t1_id).first().id
+        a2_rej_id = TransporterAssignment.query.filter_by(route_segment_id=seg2_id, transporter_id=t2_rej_id).first().id
+
+    # C. t1 accepts Seg 1 -> shipment stays ASSIGNED because Seg 2 is still PENDING
+    t1_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok, "identifier": "e2e_t1", "password": "TransPass123"}, follow_redirects=True)
+    t1_det_tok = _csrf(c, f"/transporter/assignments/{a1_id}")
+    c.post(f"/transporter/assignments/{a1_id}/respond", data={"csrf_token": t1_det_tok, "decision": "accept"}, follow_redirects=True)
+    with app.app_context():
+        assert db.session.get(Shipment, ship_id).status == "ASSIGNED"
+
+    # t1 cannot access a2_rej or update Seg 2
+    assert c.get(f"/transporter/assignments/{a2_rej_id}").status_code == 403
+    assert c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t1_det_tok, "event_type": "PickupConfirmed"}).status_code == 403
+    _logout(c)
+
+    # D. t2_rej rejects Seg 2 -> Sender reassigns to t2 -> t2 accepts -> shipment becomes ACCEPTED
+    tr_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": tr_tok, "identifier": "e2e_t2_rej", "password": "TransPass123"}, follow_redirects=True)
+    tr_det_tok = _csrf(c, f"/transporter/assignments/{a2_rej_id}")
+    c.post(f"/transporter/assignments/{a2_rej_id}/respond", data={"csrf_token": tr_det_tok, "decision": "reject", "reason": "Route unavailable"}, follow_redirects=True)
+    _logout(c)
+
+    s_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok2, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    asg_tok2 = _csrf(c, f"/sender/shipments/{ship_id}")
+    c.post(f"/sender/shipments/{ship_id}/assign", data={"csrf_token": asg_tok2, "segment_id": str(seg2_id), "transporter_id": str(t2_id)}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        seg2_asgs = TransporterAssignment.query.filter_by(route_segment_id=seg2_id).order_by(TransporterAssignment.id.asc()).all()
+        assert [a.assignment_status for a in seg2_asgs] == ["REJECTED", "PENDING"]
+        a2_id = seg2_asgs[1].id
+
+    t2_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok = _csrf(c, f"/transporter/assignments/{a2_id}")
+    c.post(f"/transporter/assignments/{a2_id}/respond", data={"csrf_token": t2_det_tok, "decision": "accept"}, follow_redirects=True)
+    with app.app_context():
+        assert db.session.get(Shipment, ship_id).status == "ACCEPTED"
+
+    # t2 cannot start Seg 2 before Seg 1 is COMPLETED
+    early_seg2 = c.post(
+        f"/transporter/segments/{seg2_id}/event",
+        data={"csrf_token": t2_det_tok, "assignment_id": str(a2_id), "event_type": "PickupConfirmed"},
+        follow_redirects=True,
+    )
+    assert b"Previous route segment must be completed" in early_seg2.data
+    _logout(c)
+
+    # E. t1 completes Seg 1 -> Seg 2 stays PENDING, shipment becomes IN_TRANSIT
+    t1_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t1_tok2, "identifier": "e2e_t1", "password": "TransPass123"}, follow_redirects=True)
+    t1_det_tok2 = _csrf(c, f"/transporter/assignments/{a1_id}")
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
+        c.post(f"/transporter/segments/{seg1_id}/event", data={"csrf_token": t1_det_tok2, "assignment_id": str(a1_id), "event_type": ev_name}, follow_redirects=True)
+    _logout(c)
+
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        assert ship.segments[0].status == "COMPLETED"
+        assert ship.segments[1].status == "PENDING"
+        assert ship.status == "IN_TRANSIT"
+
+    # F. Receiver cannot confirm delivery while Seg 2 is incomplete; other receiver gets 403
+    r_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r_tok, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    r_det_tok = _csrf(c, f"/receiver/shipments/{ship_id}")
+    early_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok}, follow_redirects=True)
+    assert b"after all route segments are completed" in early_deliv.data
+    _logout(c)
+
+    or_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": or_tok, "identifier": "e2e_other_recv", "password": "RecvPass123"}, follow_redirects=True)
+    assert c.get(f"/receiver/shipments/{ship_id}").status_code == 403
+    _logout(c)
+
+    # G. t2 completes Seg 2 -> Receiver confirms delivery -> DELIVERED + full hash chain intact
+    t2_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": t2_tok2, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
+    t2_det_tok2 = _csrf(c, f"/transporter/assignments/{a2_id}")
+    for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
+        c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t2_det_tok2, "assignment_id": str(a2_id), "event_type": ev_name}, follow_redirects=True)
+    _logout(c)
+
+    r_tok2 = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": r_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
+    r_det_tok2 = _csrf(c, f"/receiver/shipments/{ship_id}")
+    ok_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok2, "comments": "All intact"}, follow_redirects=True)
+    assert b"Delivery confirmed for shipment" in ok_deliv.data
+
+    # Duplicate confirmation prevented
+    dup_deliv = c.post(f"/receiver/shipments/{ship_id}/confirm", data={"csrf_token": r_det_tok2}, follow_redirects=True)
+    assert b"already been confirmed" in dup_deliv.data
+
+    # Verify complete hash-chain integrity & offline blockchain status
+    with app.app_context():
+        ship = db.session.get(Shipment, ship_id)
+        assert ship.status == "DELIVERED"
+        evs = ship.events
+        assert [e.sequence_number for e in evs] == list(range(1, len(evs) + 1))
+        assert evs[0].previous_event_hash == GENESIS_EVENT_HASH
+        for i in range(1, len(evs)):
+            assert evs[i].previous_event_hash == evs[i - 1].event_hash
+            assert evs[i].blockchain_status == "FAILED"
+            assert evs[i].blockchain_tx_hash is None
+        ver = verify_shipment_history(ship, registry=None)
+        assert all(v["checks"]["db_hash_matches"] and v["checks"]["sequence_continuous"] and v["checks"]["previous_hash_continuous"] for v in ver.values())

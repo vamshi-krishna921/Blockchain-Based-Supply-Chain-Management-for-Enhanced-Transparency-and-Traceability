@@ -1,0 +1,66 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Receiver Dashboard — ChainPulse SCM{% endblock %}
+{% block page_title %}Receiver Portal Dashboard{% endblock %}
+
+{% block content %}
+<div class="row g-3 mb-4">
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Total Incoming Shipments</div>
+      <div class="h3 fw-bold mb-0">{{ total_shipments }}</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Shipments In Transit / Active</div>
+      <div class="h3 fw-bold text-primary mb-0">{{ in_transit_count }}</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Delivered Shipments</div>
+      <div class="h3 fw-bold text-success mb-0">{{ delivered_count }}</div>
+    </div>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Incoming Shipments</h2>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Tracking #</th>
+          <th>Sender</th>
+          <th>Source</th>
+          <th>Destination</th>
+          <th>Status</th>
+          <th>Created</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in shipments %}
+        <tr>
+          <td class="fw-semibold"><code>{{ s.tracking_number }}</code></td>
+          <td>{{ s.sender.username if s.sender else '—' }}</td>
+          <td>{{ s.source }}</td>
+          <td>{{ s.destination }}</td>
+          <td>
+            <span class="badge {% if s.status == 'DELIVERED' %}bg-success{% else %}bg-primary-subtle text-primary{% endif %}">
+              {{ s.status }}
+            </span>
+          </td>
+          <td class="small text-muted">{{ s.created_at.strftime('%Y-%m-%d %H:%M') if s.created_at else '—' }}</td>
+          <td class="text-end">
+            <a href="{{ url_for('receiver.shipment_detail', sid=s.id) }}" class="btn btn-outline-primary btn-sm">Track &amp; Verify</a>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted py-4">No incoming shipments yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

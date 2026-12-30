@@ -1,0 +1,119 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Assignment {{ shipment.tracking_number }} — ChainPulse SCM{% endblock %}
+{% block page_title %}Assignment: {{ shipment.tracking_number }} (Segment #{{ segment.sequence_number }}){% endblock %}
+
+{% block content %}
+<div class="card p-3 mb-4">
+  <div class="row g-3">
+    <div class="col-md-3"><div class="small text-muted">Tracking Number</div><div class="fw-bold"><code>{{ shipment.tracking_number }}</code></div></div>
+    <div class="col-md-3"><div class="small text-muted">Shipment Route</div><div class="fw-semibold">{{ shipment.source }} &rarr; {{ shipment.destination }}</div></div>
+    <div class="col-md-3"><div class="small text-muted">Assigned Segment</div><div class="small fw-semibold">{{ segment.source_hub.hub_name }} &rarr; {{ segment.destination_hub.hub_name }}</div></div>
+    <div class="col-md-3">
+      <div class="small text-muted">Statuses</div>
+      <span class="badge bg-primary-subtle text-primary">{{ shipment.status }}</span>
+      <span class="badge {% if assignment.assignment_status == 'ACCEPTED' %}bg-success{% elif assignment.assignment_status == 'PENDING' %}bg-warning text-dark{% else %}bg-danger{% endif %}">
+        {{ assignment.assignment_status }}
+      </span>
+    </div>
+  </div>
+</div>
+
+<div class="row g-4 mb-4">
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      <h2 class="h6 fw-bold mb-3">Shipment Items</h2>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>Product</th><th>Qty</th><th>Declared Value</th></tr></thead>
+          <tbody>
+            {% for it in shipment.items %}
+            <tr>
+              <td>{{ it.product_name }}</td>
+              <td>{{ it.quantity }}</td>
+              <td>{{ "%.2f"|format(it.declared_value) if it.declared_value is not none else "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card p-3 h-100">
+      {% if assignment.assignment_status == 'PENDING' %}
+        <h2 class="h6 fw-bold mb-3">Respond to Assignment</h2>
+        <form method="POST" action="{{ url_for('transporter.respond_assignment', aid=assignment.id) }}" class="mb-3">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+          <input type="hidden" name="decision" value="accept" />
+          <button type="submit" class="btn btn-success btn-sm w-100"><i class="bi bi-check-circle me-1"></i>Accept Assignment</button>
+        </form>
+        <form method="POST" action="{{ url_for('transporter.respond_assignment', aid=assignment.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+          <input type="hidden" name="decision" value="reject" />
+          <div class="mb-2">
+            <input type="text" name="reason" class="form-control form-control-sm" placeholder="Rejection reason (required)" required />
+          </div>
+          <button type="submit" class="btn btn-outline-danger btn-sm w-100"><i class="bi bi-x-circle me-1"></i>Reject Assignment</button>
+        </form>
+      {% elif assignment.assignment_status == 'ACCEPTED' and segment.status != 'COMPLETED' %}
+        <h2 class="h6 fw-bold mb-3">Update Segment Milestone</h2>
+        <form method="POST" action="{{ url_for('transporter.segment_event', seg_id=segment.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+          <input type="hidden" name="assignment_id" value="{{ assignment.id }}" />
+          <div class="mb-2">
+            <label class="form-label small fw-semibold">Milestone Event</label>
+            <select name="event_type" class="form-select form-select-sm" required>
+              {% for m in allowed_milestones %}
+                <option value="{{ m }}">{{ m }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Notes (optional)</label>
+            <input type="text" name="description" class="form-control form-control-sm" placeholder="Location or transit note" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm w-100"><i class="bi bi-send-check me-1"></i>Record Milestone Event</button>
+        </form>
+      {% elif segment.status == 'COMPLETED' %}
+        <h2 class="h6 fw-bold mb-2">Segment Completed</h2>
+        <p class="small text-muted mb-0">This segment has been marked <strong>COMPLETED</strong> and can no longer be modified.</p>
+      {% else %}
+        <h2 class="h6 fw-bold mb-2">Assignment Rejected</h2>
+        <p class="small text-muted mb-0">You rejected this assignment. Historical records remain preserved.</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Shipment Event Timeline &amp; Blockchain Anchoring</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Seq</th><th>Event</th><th>Description</th><th>Event Hash</th><th>Blockchain Status</th><th>Time</th></tr></thead>
+      <tbody>
+        {% for ev in shipment.events %}
+        <tr>
+          <td>#{{ ev.sequence_number }}</td>
+          <td><span class="badge bg-info-subtle text-info">{{ ev.event_type }}</span></td>
+          <td class="small">{{ ev.description }}</td>
+          <td><code class="small">{{ ev.event_hash[:14] if ev.event_hash else '—' }}...</code></td>
+          <td>
+            {% if ev.blockchain_status == 'CONFIRMED' %}
+              <span class="badge bg-success">CONFIRMED</span>
+            {% elif ev.blockchain_status == 'PENDING' %}
+              <span class="badge bg-warning text-dark">PENDING</span>
+            {% else %}
+              <span class="badge bg-danger">FAILED (Offline)</span>
+            {% endif %}
+          </td>
+          <td class="small text-muted">{{ ev.timestamp.strftime('%Y-%m-%d %H:%M') }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="text-center text-muted py-3">No events recorded yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

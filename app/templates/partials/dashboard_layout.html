@@ -48,6 +48,18 @@
         <a class="nav-link {% if request.endpoint == 'web.user_predict' %}active{% endif %}" href="{{ url_for('web.user_predict') }}"><i class="bi bi-magic"></i> Delay Risk Predictor</a>
         <a class="nav-link {% if request.endpoint == 'web.user_profile' %}active{% endif %}" href="{{ url_for('web.user_profile') }}"><i class="bi bi-person-circle"></i> My Profile</a>
       </nav>
+    {% elif session.get('user_role') == 'transporter' %}
+      <div class="small text-uppercase opacity-50 px-2 mb-2" style="font-size: 0.72rem; letter-spacing: 0.08em;">TRANSPORTER PORTAL</div>
+      <nav class="nav flex-column mb-auto">
+        <a class="nav-link {% if request.endpoint == 'transporter.dashboard' %}active{% endif %}" href="{{ url_for('transporter.dashboard') }}"><i class="bi bi-truck"></i> Transporter Dashboard</a>
+        <a class="nav-link {% if request.endpoint == 'web.user_profile' %}active{% endif %}" href="{{ url_for('web.user_profile') }}"><i class="bi bi-person-circle"></i> My Profile</a>
+      </nav>
+    {% elif session.get('user_role') == 'receiver' %}
+      <div class="small text-uppercase opacity-50 px-2 mb-2" style="font-size: 0.72rem; letter-spacing: 0.08em;">RECEIVER PORTAL</div>
+      <nav class="nav flex-column mb-auto">
+        <a class="nav-link {% if request.endpoint == 'receiver.dashboard' %}active{% endif %}" href="{{ url_for('receiver.dashboard') }}"><i class="bi bi-box-seam"></i> Receiver Dashboard</a>
+        <a class="nav-link {% if request.endpoint == 'web.user_profile' %}active{% endif %}" href="{{ url_for('web.user_profile') }}"><i class="bi bi-person-circle"></i> My Profile</a>
+      </nav>
     {% else %}
       <div class="small text-uppercase opacity-50 px-2 mb-2" style="font-size: 0.72rem; letter-spacing: 0.08em;">USER DASHBOARD</div>
       <nav class="nav flex-column mb-auto">

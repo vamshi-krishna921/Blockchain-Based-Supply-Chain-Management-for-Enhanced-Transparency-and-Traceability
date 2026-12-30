@@ -2,8 +2,8 @@ import uuid
 from datetime import datetime, timezone
 
 from ..extensions import db
-from ..models import Hub, RouteSegment, Shipment, ShipmentItem, User
-from .chain_service import record_shipment_event
+from ..models import Hub, RouteSegment, Shipment, ShipmentEvent, ShipmentItem, TransporterAssignment, User
+from .chain_service import record_shipment_event, verify_shipment_event
 
 SAMPLE_INDIAN_HUBS = [
     ("Mumbai JNPT Port Hub", "Mumbai", "West India"),
@@ -136,4 +136,279 @@ def get_sender_shipment(shipment_id: int, sender_id: int) -> Shipment:
         raise LookupError("Shipment not found.")
     if ship.sender_id != sender_id:
         raise PermissionError("You are not authorized to view this shipment.")
+    return ship
+
+
+def assign_transporter_to_segment(
+    shipment_id: int,
+    sender_id: int,
+    segment_id: int,
+    transporter_id: int,
+    registry=None,
+) -> TransporterAssignment:
+    """Assign a transporter to a shipment route segment without deleting prior rejected history."""
+    ship = get_sender_shipment(shipment_id, sender_id)
+    if ship.status == "DELIVERED":
+        raise ValueError("Cannot assign transporters to a delivered shipment.")
+    seg = db.session.get(RouteSegment, segment_id)
+    if not seg or seg.shipment_id != ship.id:
+        raise ValueError("Invalid route segment for this shipment.")
+    if seg.status == "COMPLETED":
+        raise ValueError("Cannot reassign a completed segment.")
+
+    transporter = db.session.get(User, transporter_id)
+    if not transporter or not transporter.is_active or transporter.role != "transporter":
+        raise ValueError("Selected user must be an active transporter account.")
+
+    active_existing = TransporterAssignment.query.filter(
+        TransporterAssignment.route_segment_id == seg.id,
+        TransporterAssignment.assignment_status.in_(["PENDING", "ACCEPTED"]),
+    ).first()
+    if active_existing:
+        raise ValueError("This segment already has a pending or accepted transporter assignment.")
+
+    try:
+        assignment = TransporterAssignment(
+            route_segment_id=seg.id,
+            transporter_id=transporter.id,
+            assignment_status="PENDING",
+        )
+        if ship.status in ("CREATED", "REJECTED", "ACCEPTED"):
+            ship.status = "ASSIGNED"
+        db.session.add(assignment)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+
+    record_shipment_event(
+        shipment_id=ship.id,
+        route_segment_id=seg.id,
+        actor_id=sender_id,
+        event_type="TransporterAssigned",
+        description=f"Segment #{seg.sequence_number} assigned to transporter {transporter.username}.",
+        registry=registry,
+    )
+    return assignment
+
+
+def list_transporter_assignments(transporter_id: int) -> list[TransporterAssignment]:
+    return (
+        TransporterAssignment.query.filter_by(transporter_id=transporter_id)
+        .order_by(TransporterAssignment.assigned_at.desc())
+        .all()
+    )
+
+
+def get_transporter_assignment(assignment_id: int, transporter_id: int) -> TransporterAssignment:
+    assignment = db.session.get(TransporterAssignment, assignment_id)
+    if not assignment:
+        raise LookupError("Assignment not found.")
+    if assignment.transporter_id != transporter_id:
+        raise PermissionError("You are not authorized to access this assignment.")
+    return assignment
+
+
+def respond_to_assignment(
+    assignment_id: int,
+    transporter_id: int,
+    decision: str,
+    reason: str = "",
+    registry=None,
+) -> TransporterAssignment:
+    """Accept or reject a pending TransporterAssignment, preserving assignment history."""
+    assignment = get_transporter_assignment(assignment_id, transporter_id)
+    if assignment.assignment_status != "PENDING":
+        raise ValueError("Only pending assignments can be accepted or rejected.")
+
+    dec = (decision or "").strip().lower()
+    if dec not in ("accept", "reject"):
+        raise ValueError("Invalid assignment decision.")
+
+    seg = assignment.route_segment
+    ship = seg.shipment
+
+    if dec == "reject":
+        reason_clean = (reason or "").strip()
+        if not reason_clean:
+            raise ValueError("A rejection reason is required.")
+        try:
+            assignment.assignment_status = "REJECTED"
+            if ship.status not in ("IN_TRANSIT", "AT_HUB", "DELIVERED"):
+                ship.status = "REJECTED"
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+        record_shipment_event(
+            shipment_id=ship.id,
+            route_segment_id=seg.id,
+            actor_id=transporter_id,
+            event_type="AssignmentRejected",
+            description=f"Segment #{seg.sequence_number} rejected: {reason_clean}",
+            registry=registry,
+        )
+        return assignment
+
+    try:
+        assignment.assignment_status = "ACCEPTED"
+        db.session.flush()
+        if ship.status in ("CREATED", "ASSIGNED", "REJECTED"):
+            all_segments_accepted = all(
+                TransporterAssignment.query.filter_by(
+                    route_segment_id=s.id, assignment_status="ACCEPTED"
+                ).first()
+                is not None
+                for s in ship.segments
+            )
+            ship.status = "ACCEPTED" if all_segments_accepted else "ASSIGNED"
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+
+    record_shipment_event(
+        shipment_id=ship.id,
+        route_segment_id=seg.id,
+        actor_id=transporter_id,
+        event_type="AssignmentAccepted",
+        description=f"Segment #{seg.sequence_number} accepted by transporter.",
+        registry=registry,
+    )
+    return assignment
+
+
+ALLOWED_MILESTONE_EVENTS = (
+    "PickupConfirmed",
+    "InTransit",
+    "ArrivedAtHub",
+    "SegmentCompleted",
+)
+
+
+def update_segment_milestone(
+    segment_id: int,
+    transporter_id: int,
+    event_type: str,
+    description: str = "",
+    registry=None,
+) -> ShipmentEvent:
+    """Record a milestone event for an ACCEPTED transporter on a non-completed segment."""
+    if event_type not in ALLOWED_MILESTONE_EVENTS:
+        raise ValueError("Unsupported milestone event type.")
+
+    seg = db.session.get(RouteSegment, segment_id)
+    if not seg:
+        raise LookupError("Route segment not found.")
+
+    accepted = TransporterAssignment.query.filter_by(
+        route_segment_id=seg.id,
+        transporter_id=transporter_id,
+        assignment_status="ACCEPTED",
+    ).first()
+    if not accepted:
+        raise PermissionError("Only a transporter with an ACCEPTED assignment can update this segment.")
+
+    if seg.status == "COMPLETED":
+        raise ValueError("Completed segments cannot be updated again.")
+
+    if seg.sequence_number > 1:
+        prev_seg = RouteSegment.query.filter_by(
+            shipment_id=seg.shipment_id, sequence_number=seg.sequence_number - 1
+        ).first()
+        if prev_seg and prev_seg.status != "COMPLETED":
+            raise ValueError("Previous route segment must be completed before updating this segment.")
+
+    dup = ShipmentEvent.query.filter_by(
+        shipment_id=seg.shipment_id,
+        route_segment_id=seg.id,
+        event_type=event_type,
+    ).first()
+    if dup:
+        raise ValueError(f"Milestone '{event_type}' has already been recorded for this segment.")
+
+    ship = seg.shipment
+    desc_clean = (description or "").strip() or f"Segment #{seg.sequence_number}: {event_type}"
+
+    try:
+        if event_type in ("PickupConfirmed", "InTransit"):
+            seg.status = "IN_TRANSIT"
+            ship.status = "IN_TRANSIT"
+        elif event_type == "ArrivedAtHub":
+            seg.status = "AT_HUB"
+            ship.status = "AT_HUB"
+        elif event_type == "SegmentCompleted":
+            seg.status = "COMPLETED"
+            all_done = all(s.status == "COMPLETED" for s in ship.segments)
+            ship.status = "AT_HUB" if all_done else "IN_TRANSIT"
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+
+    return record_shipment_event(
+        shipment_id=ship.id,
+        route_segment_id=seg.id,
+        actor_id=transporter_id,
+        event_type=event_type,
+        description=desc_clean,
+        registry=registry,
+    )
+
+
+def list_receiver_shipments(receiver_id: int) -> list[Shipment]:
+    return (
+        Shipment.query.filter_by(receiver_id=receiver_id)
+        .order_by(Shipment.created_at.desc())
+        .all()
+    )
+
+
+def get_receiver_shipment(shipment_id: int, receiver_id: int) -> Shipment:
+    """Return Shipment if addressed to receiver_id; raise LookupError/PermissionError otherwise."""
+    ship = db.session.get(Shipment, shipment_id)
+    if not ship:
+        raise LookupError("Shipment not found.")
+    if ship.receiver_id != receiver_id:
+        raise PermissionError("You are not authorized to view this shipment.")
+    return ship
+
+
+def verify_shipment_history(shipment: Shipment, registry=None) -> dict[int, dict]:
+    """Verify every event in shipment.events without mutating any persisted record."""
+    return {ev.id: verify_shipment_event(ev.id, registry=registry) for ev in shipment.events}
+
+
+def confirm_shipment_delivery(
+    shipment_id: int,
+    receiver_id: int,
+    comments: str = "",
+    registry=None,
+) -> Shipment:
+    """Confirm delivery for a receiver's shipment after all route segments are completed."""
+    ship = get_receiver_shipment(shipment_id, receiver_id)
+    if ship.status == "DELIVERED" or ShipmentEvent.query.filter_by(
+        shipment_id=ship.id, event_type="DeliveryConfirmed"
+    ).first():
+        raise ValueError("Delivery has already been confirmed for this shipment.")
+    if not ship.segments or not all(seg.status == "COMPLETED" for seg in ship.segments):
+        raise ValueError("Delivery can only be confirmed after all route segments are completed.")
+
+    note = (comments or "").strip()
+    desc = f"Delivery confirmed by receiver." + (f" Notes: {note}" if note else "")
+
+    try:
+        ship.status = "DELIVERED"
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+
+    record_shipment_event(
+        shipment_id=ship.id,
+        actor_id=receiver_id,
+        event_type="DeliveryConfirmed",
+        description=desc,
+        registry=registry,
+    )
     return ship

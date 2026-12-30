@@ -28,8 +28,8 @@ def dashboard_endpoint_for_role(role: str) -> str:
     mapping = {
         "admin": "web.admin_dashboard",
         "sender": "sender.dashboard",
-        "transporter": "web.user_dashboard",
-        "receiver": "web.user_dashboard",
+        "transporter": "transporter.dashboard",
+        "receiver": "receiver.dashboard",
         "user": "web.user_dashboard",
     }
     return mapping.get((role or "").lower(), "web.user_dashboard")

@@ -1,0 +1,68 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Transporter Dashboard — ChainPulse SCM{% endblock %}
+{% block page_title %}Transporter Portal Dashboard{% endblock %}
+
+{% block content %}
+<div class="row g-3 mb-4">
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Pending Assignments</div>
+      <div class="h3 fw-bold text-warning mb-0">{{ pending_count }}</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Accepted / Active Segments</div>
+      <div class="h3 fw-bold text-primary mb-0">{{ accepted_count }}</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card p-3">
+      <div class="small text-muted">Completed Segments</div>
+      <div class="h3 fw-bold text-success mb-0">{{ completed_count }}</div>
+    </div>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">My Segment Assignments</h2>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Tracking #</th>
+          <th>Segment</th>
+          <th>Source Hub &rarr; Destination Hub</th>
+          <th>Assignment Status</th>
+          <th>Segment Status</th>
+          <th>Assigned</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in assignments %}
+        {% set seg = a.route_segment %}
+        {% set ship = seg.shipment %}
+        <tr>
+          <td class="fw-semibold"><code>{{ ship.tracking_number }}</code></td>
+          <td>#{{ seg.sequence_number }}</td>
+          <td class="small">{{ seg.source_hub.hub_name }} &rarr; {{ seg.destination_hub.hub_name }}</td>
+          <td>
+            <span class="badge {% if a.assignment_status == 'ACCEPTED' %}bg-success{% elif a.assignment_status == 'PENDING' %}bg-warning text-dark{% else %}bg-danger{% endif %}">
+              {{ a.assignment_status }}
+            </span>
+          </td>
+          <td><span class="badge bg-secondary-subtle text-secondary">{{ seg.status }}</span></td>
+          <td class="small text-muted">{{ a.assigned_at.strftime('%Y-%m-%d %H:%M') if a.assigned_at else '—' }}</td>
+          <td class="text-end">
+            <a href="{{ url_for('transporter.assignment_detail', aid=a.id) }}" class="btn btn-outline-primary btn-sm">Open</a>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted py-4">No assignments yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

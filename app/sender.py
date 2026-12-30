@@ -3,7 +3,11 @@ from collections import Counter
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
 
 from .models import Hub, Shipment, User
-from .services.shipment_service import create_sender_shipment, get_sender_shipment
+from .services.shipment_service import (
+    assign_transporter_to_segment,
+    create_sender_shipment,
+    get_sender_shipment,
+)
 from .utils.decorators import web_login_required
 
 sender_bp = Blueprint("sender", __name__, url_prefix="/sender")
@@ -76,4 +80,28 @@ def shipment_detail(sid):
         abort(404)
     except PermissionError:
         abort(403)
-    return render_template("sender/shipment_detail.html", shipment=ship)
+    transporters = User.query.filter_by(role="transporter", is_active=True).order_by(User.username.asc()).all()
+    return render_template("sender/shipment_detail.html", shipment=ship, transporters=transporters)
+
+
+@sender_bp.route("/shipments/<int:sid>/assign", methods=["POST"])
+@web_login_required("sender")
+def assign_segment(sid):
+    seg_id = request.form.get("segment_id", type=int)
+    transporter_id = request.form.get("transporter_id", type=int)
+    try:
+        assign_transporter_to_segment(
+            shipment_id=sid,
+            sender_id=session["user_id"],
+            segment_id=seg_id,
+            transporter_id=transporter_id,
+            registry=getattr(current_app, "shipment_chain", None),
+        )
+        flash("Transporter assigned to segment.", "success")
+    except LookupError:
+        abort(404)
+    except PermissionError:
+        abort(403)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("sender.shipment_detail", sid=sid))

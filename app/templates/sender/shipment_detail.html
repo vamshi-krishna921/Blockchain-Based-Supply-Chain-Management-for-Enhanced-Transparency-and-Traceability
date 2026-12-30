@@ -38,14 +38,34 @@
       <h2 class="h6 fw-bold mb-3">Ordered Route Segments</h2>
       <div class="table-responsive">
         <table class="table table-sm align-middle mb-0">
-          <thead><tr><th>#</th><th>Source Hub</th><th>Destination Hub</th><th>Status</th></tr></thead>
+          <thead><tr><th>#</th><th>Source Hub</th><th>Destination Hub</th><th>Status</th><th>Transporter Assignment</th></tr></thead>
           <tbody>
             {% for seg in shipment.segments %}
+            {% set latest_asg = seg.assignments[-1] if seg.assignments else None %}
             <tr>
               <td>{{ seg.sequence_number }}</td>
               <td>{{ seg.source_hub.hub_name }} ({{ seg.source_hub.city }})</td>
               <td>{{ seg.destination_hub.hub_name }} ({{ seg.destination_hub.city }})</td>
               <td><span class="badge bg-secondary-subtle text-secondary">{{ seg.status }}</span></td>
+              <td class="small">
+                {% if latest_asg and latest_asg.assignment_status in ('PENDING', 'ACCEPTED') %}
+                  <span class="fw-semibold">{{ latest_asg.transporter.username }}</span>
+                  <span class="badge {% if latest_asg.assignment_status == 'ACCEPTED' %}bg-success{% else %}bg-warning text-dark{% endif %}">{{ latest_asg.assignment_status }}</span>
+                {% else %}
+                  {% if latest_asg and latest_asg.assignment_status == 'REJECTED' %}
+                    <div class="text-danger mb-1">Last rejected by {{ latest_asg.transporter.username }}</div>
+                  {% endif %}
+                  <form method="POST" action="{{ url_for('sender.assign_segment', sid=shipment.id) }}" class="d-flex gap-1">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                    <input type="hidden" name="segment_id" value="{{ seg.id }}" />
+                    <select name="transporter_id" class="form-select form-select-sm" required>
+                      <option value="">Assign...</option>
+                      {% for t in transporters %}<option value="{{ t.id }}">{{ t.username }}</option>{% endfor %}
+                    </select>
+                    <button type="submit" class="btn btn-outline-primary btn-sm">Assign</button>
+                  </form>
+                {% endif %}
+              </td>
             </tr>
             {% endfor %}
           </tbody>
