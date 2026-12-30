@@ -55,7 +55,12 @@
     {% endif %}
 
     <hr class="border-secondary opacity-25" />
-    <a class="nav-link text-danger" href="{{ url_for('web.logout') }}"><i class="bi bi-box-arrow-right"></i> Logout</a>
+    <form method="POST" action="{{ url_for('web.logout') }}" class="m-0">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      <button type="submit" class="nav-link text-danger border-0 bg-transparent w-100 text-start">
+        <i class="bi bi-box-arrow-right"></i> Logout
+      </button>
+    </form>
   </aside>
 
   <!-- Main Content Area -->
@@ -80,7 +85,14 @@
           <ul class="dropdown-menu dropdown-menu-end">
             <li><span class="dropdown-item-text small text-muted">{{ current_user.email if current_user else '' }}</span></li>
             <li><hr class="dropdown-divider" /></li>
-            <li><a class="dropdown-item text-danger" href="{{ url_for('web.logout') }}"><i class="bi bi-box-arrow-right me-1"></i>Logout</a></li>
+            <li>
+              <form method="POST" action="{{ url_for('web.logout') }}" class="m-0">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                <button type="submit" class="dropdown-item text-danger">
+                  <i class="bi bi-box-arrow-right me-1"></i>Logout
+                </button>
+              </form>
+            </li>
           </ul>
         </div>
       </div>

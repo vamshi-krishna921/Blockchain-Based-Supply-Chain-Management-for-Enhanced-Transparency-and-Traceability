@@ -1,9 +1,7 @@
 import hashlib
-import hmac
 import io
 import json
 import os
-import secrets
 import uuid
 from datetime import datetime
 
@@ -15,6 +13,7 @@ from flask import (
     abort,
     current_app,
     flash,
+    g,
     redirect,
     render_template,
     request,
@@ -22,6 +21,7 @@ from flask import (
     session,
     url_for,
 )
+from flask_wtf.csrf import generate_csrf
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
@@ -43,23 +43,12 @@ from .utils.decorators import web_login_required
 web_bp = Blueprint("web", __name__)
 
 
-def _get_csrf_token() -> str:
-    token = session.get("_csrf_token")
-    if not token:
-        token = secrets.token_urlsafe(32)
-        session["_csrf_token"] = token
-    return token
-
-
-@web_bp.before_request
-def _verify_csrf():
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        if not current_app.config.get("WTF_CSRF_ENABLED", True):
-            return
-        expected = session.get("_csrf_token") or ""
-        provided = request.form.get("csrf_token") or request.headers.get("X-CSRFToken") or ""
-        if not expected or not provided or not hmac.compare_digest(str(expected), str(provided)):
-            abort(400, description="CSRF token missing or invalid.")
+def _rotate_csrf_token() -> None:
+    """Invalidate any pre-authentication CSRF token and issue a fresh one."""
+    session.pop("csrf_token", None)
+    if hasattr(g, "csrf_token"):
+        delattr(g, "csrf_token")
+    generate_csrf()
 
 
 def _log_web_audit(action: str, resource: str, details: dict = None):
@@ -90,7 +79,6 @@ def inject_globals():
     return {
         "current_user": current_user,
         "enable_demo": enable_demo,
-        "csrf_token": _get_csrf_token,
     }
 
 
@@ -124,6 +112,7 @@ def login():
             return render_template("auth/login.html"), 401
         u.last_login = datetime.utcnow()
         db.session.commit()
+        _rotate_csrf_token()
         session["user_id"] = u.id
         session["user_role"] = u.role
         session["username"] = u.username
@@ -153,6 +142,7 @@ def demo_login(role):
         return redirect(url_for("web.login"))
     u.last_login = datetime.utcnow()
     db.session.commit()
+    _rotate_csrf_token()
     session["user_id"] = u.id
     session["user_role"] = u.role
     session["username"] = u.username
@@ -213,7 +203,7 @@ def reset_password(token):
     return render_template("auth/reset_password.html", token=token)
 
 
-@web_bp.route("/logout")
+@web_bp.route("/logout", methods=["POST"])
 def logout():
     _log_web_audit("WEB_LOGOUT", "/logout")
     session.clear()

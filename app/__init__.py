@@ -2,7 +2,7 @@ import hashlib
 import os
 from flask import Flask
 from .config import Config, validate_security_config
-from .extensions import cors, db, jwt, limiter, migrate
+from .extensions import cors, csrf, db, jwt, limiter, migrate
 
 
 def create_app(config_object=Config):
@@ -15,8 +15,9 @@ def create_app(config_object=Config):
     jwt.init_app(app)
     limiter.init_app(app)
     cors.init_app(app)
+    csrf.init_app(app)
 
-    # API Blueprints
+    # API Blueprints (stateless JWT — exempt from session CSRFProtect)
     from .api.auth import bp as auth_bp
     from .api.datasets import bp as ds_bp
     from .api.models import bp as models_bp
@@ -27,6 +28,7 @@ def create_app(config_object=Config):
     from .web import web_bp
 
     for bp in (auth_bp, sc_bp, ds_bp, train_bp, models_bp, pred_bp, sys_bp):
+        csrf.exempt(bp)
         app.register_blueprint(bp, url_prefix="/api")
     app.register_blueprint(web_bp)
 
@@ -43,8 +45,17 @@ def create_app(config_object=Config):
         app.logger.info(f"Chain service in offline/local-anchor mode: {e}")
         app.chain = None
 
+    try:
+        from .services.chain_service import ShipmentRegistryClient
+        app.shipment_chain = ShipmentRegistryClient(app.config)
+    except Exception as e:
+        app.logger.info(f"Shipment registry in offline mode: {e}")
+        app.shipment_chain = None
+
     for d in (app.config["UPLOAD_FOLDER"], app.config["MODEL_FOLDER"], app.config["PLOT_FOLDER"]):
         os.makedirs(d, exist_ok=True)
+
+    from . import models  # noqa: F401
 
     with app.app_context():
         db.create_all()

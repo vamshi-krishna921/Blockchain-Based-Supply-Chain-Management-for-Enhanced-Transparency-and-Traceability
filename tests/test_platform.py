@@ -14,9 +14,19 @@ class TestConfig(Config):
 
 
 def _csrf(c, url="/login"):
-    c.get(url)
-    with c.session_transaction() as sess:
-        return sess.get("_csrf_token")
+    import re
+    res = c.get(url)
+    html = res.get_data(as_text=True)
+    m = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+    if m:
+        return m.group(1)
+    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
+    return m.group(1) if m else ""
+
+
+def _logout(c):
+    tok = _csrf(c, "/login")
+    return c.post("/logout", data={"csrf_token": tok}, follow_redirects=False)
 
 
 @pytest.fixture
@@ -56,7 +66,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     assert admin_res.status_code == 302
 
     # 2. Admin demo login & full ML + Supply Chain workflow
-    c.get("/logout")
+    _logout(c)
     res = c.get("/demo-login/admin", follow_redirects=True)
     assert res.status_code == 200
     assert b"Admin Command Center" in res.data
@@ -96,7 +106,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     assert b"SCM-TEST-999" in sc_res.data
 
     # 3. User prediction + SHAP + export
-    c.get("/logout")
+    _logout(c)
     c.get("/demo-login/user", follow_redirects=True)
     tok = _csrf(c, "/user/predict")
     pred_res = c.post(
@@ -339,7 +349,7 @@ def test_sender_receiver_blockchain_transparency(client):
     assert b"locked on the blockchain" in alter_res.data
 
     # 3. Receiver cannot create/alter shipments (read-only)
-    c.get("/logout")
+    _logout(c)
     c.get("/demo-login/receiver", follow_redirects=True)
     recv_tok = _csrf(c, "/user/supplychain")
     recv_post = c.post(
@@ -350,7 +360,7 @@ def test_sender_receiver_blockchain_transparency(client):
     assert recv_post.status_code == 403
 
     # 4. Admin updates tracking details with a required reason
-    c.get("/logout")
+    _logout(c)
     c.get("/demo-login/admin", follow_redirects=True)
     adm_tok = _csrf(c, "/admin/supplychain")
     no_reason = c.post(
@@ -376,7 +386,7 @@ def test_sender_receiver_blockchain_transparency(client):
     assert b"updated by Admin with recorded reason" in with_reason.data
 
     # 5. Receiver tracks the shipment and sees Admin modified it + the exact reason
-    c.get("/logout")
+    _logout(c)
     c.get("/demo-login/receiver", follow_redirects=True)
     track_res = c.get("/user/supplychain")
     assert track_res.status_code == 200
@@ -514,3 +524,270 @@ def test_prediction_export_idor_and_resource_auth(client):
         headers={"Authorization": f"Bearer {tok_a}"},
     )
     assert bad_upload.status_code == 400
+
+
+def test_phase1_1_hardening_regressions(client, tmp_path):
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+    from app.extensions import db
+    from app.models.prediction import Prediction
+    from app.models.supplychain import Product
+    from app.models.user import User
+    from app.services import auth_service
+
+    c, app = client
+    with app.app_context():
+        ua = auth_service.create_user("p11_user_a", "p11_a@example.com", "PassA12345", role="sender")
+        ub = auth_service.create_user("p11_user_b", "p11_b@example.com", "PassB12345", role="receiver")
+        uc = auth_service.create_user("p11_inactive", "p11_inact@example.com", "PassC12345", role="sender")
+        uc.is_active = False
+        db.session.add(Prediction(user_id=ua.id, model_version_id=1, input_json={"k": 1}, predicted_class="On-Time", confidence=0.85, batch_id="p11-batch-a"))
+        db.session.add(Product(serial="SCM-P11-A", metadata_hash="h1", metadata_json={"origin": "A"}, status="In Transit", current_owner="p11_user_a", sender_username="p11_user_a", receiver_username="demo_receiver", is_locked=True, tx_hash="0xaaa"))
+        db.session.add(Product(serial="SCM-P11-B", metadata_hash="h2", metadata_json={"origin": "B"}, status="In Transit", current_owner="p11_user_b", sender_username="demo_sender", receiver_username="p11_user_b", is_locked=True, tx_hash="0xbbb"))
+        db.session.commit()
+        ua_id = ua.id
+        inact_id = uc.id
+
+    tok_a = c.post("/api/auth/login", json={"identifier": "p11_user_a", "password": "PassA12345"}).get_json()["access_token"]
+    tok_b = c.post("/api/auth/login", json={"identifier": "p11_user_b", "password": "PassB12345"}).get_json()["access_token"]
+    tok_adm = c.post("/api/auth/login", json={"identifier": "admin", "password": "Admin@12345"}).get_json()["access_token"]
+
+    # 1. PDF prediction export IDOR
+    assert c.get("/api/predictions/export/p11-batch-a.pdf", headers={"Authorization": f"Bearer {tok_a}"}).status_code == 200
+    assert c.get("/api/predictions/export/p11-batch-a.pdf", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 404
+    assert c.get("/api/predictions/export/p11-batch-a.pdf", headers={"Authorization": f"Bearer {tok_adm}"}).status_code == 200
+
+    # 2. Product-list filtering between two users
+    list_a = c.get("/api/products", headers={"Authorization": f"Bearer {tok_a}"}).get_json()
+    list_b = c.get("/api/products", headers={"Authorization": f"Bearer {tok_b}"}).get_json()
+    assert any(p["serial"] == "SCM-P11-A" for p in list_a)
+    assert all(p["serial"] != "SCM-P11-B" for p in list_a)
+    assert any(p["serial"] == "SCM-P11-B" for p in list_b)
+    assert all(p["serial"] != "SCM-P11-A" for p in list_b)
+
+    # 3. create_app() fails when production secrets are weak or Redis is missing
+    class WeakProdConfig(TestConfig):
+        FLASK_ENV = "production"
+        SECRET_KEY = "change-me"
+        JWT_SECRET_KEY = "change-me"
+
+    with pytest.raises(RuntimeError):
+        create_app(WeakProdConfig)
+
+    class NoRedisProdConfig(TestConfig):
+        FLASK_ENV = "production"
+        RATELIMIT_STORAGE_URI = "memory://"
+
+    with pytest.raises(RuntimeError):
+        create_app(NoRedisProdConfig)
+
+    # 4. CSRF validation through X-CSRFToken header
+    hdr_tok = _csrf(c, "/login")
+    hdr_res = c.post(
+        "/login",
+        data={"identifier": "p11_user_a", "password": "PassA12345"},
+        headers={"X-CSRFToken": hdr_tok},
+        follow_redirects=True,
+    )
+    assert hdr_res.status_code == 200
+
+    # 5. CSRF token rotation after login and after demo login
+    pre_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": pre_tok, "identifier": "p11_user_a", "password": "PassA12345"}, follow_redirects=True)
+    post_login_tok = _csrf(c, "/user/profile")
+    assert post_login_tok != pre_tok
+
+    _logout(c)
+    pre_demo_tok = _csrf(c, "/login")
+    c.get("/demo-login/user", follow_redirects=True)
+    post_demo_tok = _csrf(c, "/user/profile")
+    assert post_demo_tok != pre_demo_tok
+
+    # 6. POST logout CSRF protection (GET -> 405, POST without CSRF -> 400, POST with CSRF -> 302)
+    assert c.get("/logout").status_code == 405
+    assert c.post("/logout").status_code == 400
+    assert _logout(c).status_code == 302
+
+    # 7. Non-CSV upload rejection on admin dataset upload API
+    bad_ds = c.post(
+        "/api/datasets/upload",
+        data={"name": "bad", "file": (io.BytesIO(b"not-csv"), "evil.txt")},
+        content_type="multipart/form-data",
+        headers={"Authorization": f"Bearer {tok_adm}"},
+    )
+    assert bad_ds.status_code == 400
+
+    # 8. Web password-reset form security (single-use)
+    with app.app_context():
+        ua_db = db.session.get(User, ua_id)
+        web_tok = auth_service.make_reset_token(ua_db, ttl_seconds=600)
+    csrf_r = _csrf(c, f"/reset-password/{web_tok}")
+    assert c.post(f"/reset-password/{web_tok}", data={"csrf_token": csrf_r, "new_password": "NewPassA123"}, follow_redirects=True).status_code == 200
+    # Reusing the same web token redirects to login with invalid/expired
+    reuse_r = c.get(f"/reset-password/{web_tok}", follow_redirects=False)
+    assert reuse_r.status_code == 302
+
+    # 9. Inactive user password-reset rejection
+    with app.app_context():
+        inact_u = db.session.get(User, inact_id)
+        inact_tok = auth_service.make_reset_token(inact_u, ttl_seconds=600)
+        assert auth_service.verify_reset_token(inact_tok) is None
+        assert auth_service.consume_reset_token(inact_tok, "ValidPass123") is False
+
+    # 10. Concurrent token consumption: only 1 of N concurrent attempts succeeds
+    db_file = tmp_path / "concurrent_reset.db"
+
+    class FileTestConfig(TestConfig):
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_file}"
+        ENABLE_DEMO_LOGIN = False
+
+    f_app = create_app(FileTestConfig)
+    with f_app.app_context():
+        cu = auth_service.create_user("conc_user", "conc@example.com", "InitPass123", role="sender")
+        conc_tok = auth_service.make_reset_token(cu, ttl_seconds=600)
+
+    def _try_consume(idx):
+        with f_app.app_context():
+            return auth_service.consume_reset_token(conc_tok, f"UpdatedPass{idx}!")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(_try_consume, range(4)))
+    assert sum(1 for ok in outcomes if ok) == 1
+
+
+def test_phase2b_database_foundation(client):
+    from datetime import datetime
+    from sqlalchemy.exc import IntegrityError
+    from app.extensions import db
+    from app.models import (
+        Hub,
+        RouteSegment,
+        Shipment,
+        ShipmentEvent,
+        ShipmentItem,
+        TransporterAssignment,
+        User,
+    )
+    from app.models.shipment import GENESIS_EVENT_HASH, compute_shipment_event_hash
+    from app.services import auth_service
+
+    c, app = client
+
+    # 1. Existing legacy user authentication still works
+    legacy_login = c.post("/api/auth/login", json={"identifier": "demo@academicsuccess.com", "password": "Demo@12345"})
+    assert legacy_login.status_code == 200
+
+    with app.app_context():
+        # 2. Creating a transporter user (11-char role)
+        t_user = auth_service.create_user("transporter_1", "trans1@example.com", "TransPass123", role="transporter")
+        assert t_user.role == "transporter"
+        sender = User.query.filter_by(username="demo_sender").first()
+        receiver = User.query.filter_by(username="demo_receiver").first()
+
+        # 3. Hub creation & FK references
+        h1 = Hub(hub_name="Shanghai Port Hub", city="Shanghai", region="Asia-Pacific")
+        h2 = Hub(hub_name="Jebel Ali Hub", city="Dubai", region="Middle East")
+        h3 = Hub(hub_name="Rotterdam Europort", city="Rotterdam", region="Europe")
+        db.session.add_all([h1, h2, h3])
+        db.session.flush()
+
+        # 4. Shipment creation + multiple ShipmentItems
+        ship = Shipment(
+            tracking_number="SHP-2026-0001",
+            sender_id=sender.id,
+            receiver_id=receiver.id,
+            source="Shanghai",
+            destination="Rotterdam",
+            status="CREATED",
+        )
+        db.session.add(ship)
+        db.session.flush()
+
+        item1 = ShipmentItem(shipment_id=ship.id, product_name="Cold-Chain Vaccines", quantity=120, declared_value=45000.0)
+        item2 = ShipmentItem(shipment_id=ship.id, product_name="Thermal Sensors", quantity=24, declared_value=3600.0)
+        db.session.add_all([item1, item2])
+
+        # 5. Multiple ordered RouteSegments with Hub FKs
+        seg1 = RouteSegment(shipment_id=ship.id, sequence_number=1, source_hub_id=h1.id, destination_hub_id=h2.id, status="PENDING")
+        seg2 = RouteSegment(shipment_id=ship.id, sequence_number=2, source_hub_id=h2.id, destination_hub_id=h3.id, status="PENDING")
+        db.session.add_all([seg1, seg2])
+        db.session.commit()
+
+        assert len(ship.items) == 2
+        assert len(ship.segments) == 2
+        assert ship.segments[0].source_hub.hub_name == "Shanghai Port Hub"
+        assert ship.segments[1].destination_hub.hub_name == "Rotterdam Europort"
+
+        # Unique constraint on (shipment_id, sequence_number) for RouteSegment
+        db.session.add(RouteSegment(shipment_id=ship.id, sequence_number=1, source_hub_id=h1.id, destination_hub_id=h3.id))
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 6. One transporter assigned to multiple segments + assignment history after rejection
+        t_user = User.query.filter_by(username="transporter_1").first()
+        t_user_2 = auth_service.create_user("transporter_2", "trans2@example.com", "TransPass123", role="transporter")
+        seg1 = RouteSegment.query.filter_by(shipment_id=ship.id, sequence_number=1).first()
+        seg2 = RouteSegment.query.filter_by(shipment_id=ship.id, sequence_number=2).first()
+
+        a1_rej = TransporterAssignment(route_segment_id=seg1.id, transporter_id=t_user_2.id, assignment_status="REJECTED")
+        a1_acc = TransporterAssignment(route_segment_id=seg1.id, transporter_id=t_user.id, assignment_status="ACCEPTED")
+        a2_acc = TransporterAssignment(route_segment_id=seg2.id, transporter_id=t_user.id, assignment_status="ACCEPTED")
+        db.session.add_all([a1_rej, a1_acc, a2_acc])
+        db.session.commit()
+
+        assert len(seg1.assignments) == 2
+        assert seg1.assignments[0].assignment_status == "REJECTED"
+        assert seg1.assignments[1].assignment_status == "ACCEPTED"
+        assert t_user.assignments.count() == 2
+
+        # 7. ShipmentEvent sequence uniqueness + canonical SHA-256 hash-chain continuity
+        ts1 = datetime(2026, 12, 30, 10, 0, 0)
+        h_ev1 = compute_shipment_event_hash(ship.id, 1, sender.id, "ShipmentCreated", "Created by sender", ts1, None, GENESIS_EVENT_HASH)
+        ev1 = ShipmentEvent(
+            shipment_id=ship.id,
+            route_segment_id=None,
+            actor_id=sender.id,
+            sequence_number=1,
+            event_type="ShipmentCreated",
+            description="Created by sender",
+            timestamp=ts1,
+            previous_event_hash=GENESIS_EVENT_HASH,
+            event_hash=h_ev1,
+        )
+        db.session.add(ev1)
+        db.session.flush()
+
+        ts2 = datetime(2026, 12, 30, 11, 0, 0)
+        h_ev2 = compute_shipment_event_hash(ship.id, 2, t_user.id, "PickupConfirmed", "Picked up at Shanghai", ts2, seg1.id, ev1.event_hash)
+        ev2 = ShipmentEvent(
+            shipment_id=ship.id,
+            route_segment_id=seg1.id,
+            actor_id=t_user.id,
+            sequence_number=2,
+            event_type="PickupConfirmed",
+            description="Picked up at Shanghai",
+            timestamp=ts2,
+            previous_event_hash=ev1.event_hash,
+            event_hash=h_ev2,
+        )
+        db.session.add(ev2)
+        db.session.commit()
+
+        assert ev1.previous_event_hash == GENESIS_EVENT_HASH
+        assert ev2.previous_event_hash == ev1.event_hash
+        assert len(ev2.event_hash) == 64
+
+        # Duplicate event sequence_number rejected
+        db.session.add(
+            ShipmentEvent(
+                shipment_id=ship.id,
+                actor_id=sender.id,
+                sequence_number=2,
+                event_type="Dup",
+                description="Duplicate seq",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()

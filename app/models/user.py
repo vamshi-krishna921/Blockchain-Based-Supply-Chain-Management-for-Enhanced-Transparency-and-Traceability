@@ -16,7 +16,7 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     mobile = db.Column(db.String(20))
     password_hash = db.Column(db.String(255), nullable=False)
-    role = db.Column(db.String(10), default="user")       # admin | user
+    role = db.Column(db.String(20), default="user")       # admin | sender | transporter | receiver | user
     wallet_address = db.Column(db.String(42), default="0x" + "0" * 40)
     is_active = db.Column(db.Boolean, default=True)
     is_demo = db.Column(db.Boolean, default=False)

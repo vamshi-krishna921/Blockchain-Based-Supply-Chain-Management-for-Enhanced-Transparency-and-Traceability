@@ -20,7 +20,7 @@ def role_required(*roles):
 
 
 admin_required = role_required("admin")
-user_required = role_required("user", "sender", "receiver", "admin")
+user_required = role_required("user", "sender", "transporter", "receiver", "admin")
 
 
 def web_login_required(*roles):
