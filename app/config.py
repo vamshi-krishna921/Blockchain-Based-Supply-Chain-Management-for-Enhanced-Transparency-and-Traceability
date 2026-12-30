@@ -1,9 +1,26 @@
 import os
+import secrets
+
+_PLACEHOLDER_MARKERS = (
+    "change-me",
+    "replace-with",
+    "dev-secret",
+    "dev-jwt",
+    "static-salt",
+)
+
+
+def _is_weak_secret(value: str) -> bool:
+    if not value or len(value) < 32:
+        return True
+    low = value.lower()
+    return any(marker in low for marker in _PLACEHOLDER_MARKERS)
 
 
 class Config:
-    SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-change-in-prod")
-    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-jwt-change-in-prod")
+    FLASK_ENV = os.getenv("FLASK_ENV", "development")
+    SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY") or secrets.token_hex(32)
     JWT_ACCESS_TOKEN_EXPIRES = 3600
     JWT_REFRESH_TOKEN_EXPIRES = 86400 * 7
     SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL", "sqlite:///master.db")
@@ -14,9 +31,28 @@ class Config:
     MAX_CONTENT_LENGTH = 200 * 1024 * 1024
     CELERY_BROKER_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     CELERY_RESULT_BACKEND = CELERY_BROKER_URL
+    RATELIMIT_STORAGE_URI = os.getenv("RATELIMIT_STORAGE_URI") or (
+        os.getenv("REDIS_URL") if os.getenv("FLASK_ENV") == "production" and os.getenv("REDIS_URL") else "memory://"
+    )
     WEB3_PROVIDER_URI = os.getenv("WEB3_PROVIDER_URI", "http://localhost:8545")
     CONTRACT_ADDRESS = os.getenv("CONTRACT_ADDRESS", "")
     CONTRACT_ABI_PATH = os.getenv("CONTRACT_ABI_PATH", "contracts/build/abi.json")
     ADMIN_PRIVATE_KEY = os.getenv("ADMIN_PRIVATE_KEY", "")
-    ENABLE_DEMO_LOGIN = os.getenv("ENABLE_DEMO_LOGIN", "true").lower() in ("1", "true", "yes")
-    FLASK_ENV = os.getenv("FLASK_ENV", "development")
+    ENABLE_DEMO_LOGIN = (
+        False
+        if os.getenv("FLASK_ENV", "development").lower() == "production"
+        else os.getenv("ENABLE_DEMO_LOGIN", "false").lower() in ("1", "true", "yes")
+    )
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    WTF_CSRF_ENABLED = True
+
+
+def validate_security_config(config_obj) -> None:
+    """Fail fast in production when required secrets are missing or use known placeholders."""
+    env = str(config_obj.get("FLASK_ENV", "development")).lower()
+    if env == "production":
+        config_obj["ENABLE_DEMO_LOGIN"] = False
+        for key in ("SECRET_KEY", "JWT_SECRET_KEY"):
+            if _is_weak_secret(str(config_obj.get(key, ""))):
+                raise RuntimeError(f"Production configuration error: {key} must be a strong non-placeholder secret (>= 32 chars).")

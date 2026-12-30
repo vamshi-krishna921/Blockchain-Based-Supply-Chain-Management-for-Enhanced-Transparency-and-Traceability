@@ -19,11 +19,13 @@
           <td class="d-flex gap-1">
             {% if u.id != current_user.id %}
             <form method="POST">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
               <input type="hidden" name="user_id" value="{{ u.id }}" />
               <input type="hidden" name="action" value="toggle" />
               <button class="btn btn-outline-secondary btn-sm">{{ 'Deactivate' if u.is_active else 'Activate' }}</button>
             </form>
             <form method="POST" onsubmit="return confirm('Delete user {{ u.username }}?');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
               <input type="hidden" name="user_id" value="{{ u.id }}" />
               <input type="hidden" name="action" value="delete" />
               <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i></button>

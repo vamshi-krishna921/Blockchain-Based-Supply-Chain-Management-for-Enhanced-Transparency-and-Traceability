@@ -1,7 +1,9 @@
 import hashlib
+import hmac
 import io
 import json
 import os
+import secrets
 import uuid
 from datetime import datetime
 
@@ -10,6 +12,7 @@ import psutil
 from flask import (
     Blueprint,
     Response,
+    abort,
     current_app,
     flash,
     redirect,
@@ -32,12 +35,31 @@ from .models.prediction import Prediction
 from .models.supplychain import ChainEvent, Product
 from .models.user import User
 from .services import auth_service
-from .services.dataset_service import upload_dataset
+from .services.dataset_service import upload_dataset, validate_csv_upload
 from .services.predict_service import convert_to_usd, predict_bulk, predict_single, resolve_distance_km
 from .tasks.training_tasks import run_training_pipeline
 from .utils.decorators import web_login_required
 
 web_bp = Blueprint("web", __name__)
+
+
+def _get_csrf_token() -> str:
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["_csrf_token"] = token
+    return token
+
+
+@web_bp.before_request
+def _verify_csrf():
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if not current_app.config.get("WTF_CSRF_ENABLED", True):
+            return
+        expected = session.get("_csrf_token") or ""
+        provided = request.form.get("csrf_token") or request.headers.get("X-CSRFToken") or ""
+        if not expected or not provided or not hmac.compare_digest(str(expected), str(provided)):
+            abort(400, description="CSRF token missing or invalid.")
 
 
 def _log_web_audit(action: str, resource: str, details: dict = None):
@@ -61,9 +83,14 @@ def _log_web_audit(action: str, resource: str, details: dict = None):
 def inject_globals():
     uid = session.get("user_id")
     current_user = User.query.get(uid) if uid else None
+    enable_demo = (
+        current_app.config.get("FLASK_ENV") != "production"
+        and current_app.config.get("ENABLE_DEMO_LOGIN", False)
+    )
     return {
         "current_user": current_user,
-        "enable_demo": current_app.config.get("ENABLE_DEMO_LOGIN", False),
+        "enable_demo": enable_demo,
+        "csrf_token": _get_csrf_token,
     }
 
 
@@ -108,9 +135,11 @@ def login():
 
 @web_bp.route("/demo-login/<role>")
 def demo_login(role):
-    if not current_app.config.get("ENABLE_DEMO_LOGIN", False):
-        flash("Demo login is disabled in production.", "warning")
-        return redirect(url_for("web.login"))
+    if (
+        current_app.config.get("FLASK_ENV") == "production"
+        or not current_app.config.get("ENABLE_DEMO_LOGIN", False)
+    ):
+        abort(403, description="Demo login is disabled.")
     role_emails = {
         "admin": "admin@academicsuccess.com",
         "sender": "sender@academicsuccess.com",
@@ -156,16 +185,13 @@ def register():
 
 @web_bp.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
-    token = None
     if request.method == "POST":
         email = (request.form.get("email") or "").strip()
         u = User.query.filter_by(email=email).first()
         if u:
-            token = auth_service.make_reset_token(u)
-            flash("Password reset token generated below (dev preview).", "info")
-        else:
-            flash("If that email exists, reset instructions have been issued.", "info")
-    return render_template("auth/forgot_password.html", reset_token=token)
+            auth_service.make_reset_token(u)
+        flash("If that email is registered, a password reset link has been issued.", "info")
+    return render_template("auth/forgot_password.html")
 
 
 @web_bp.route("/reset-password/<token>", methods=["GET", "POST"])
@@ -178,10 +204,11 @@ def reset_password(token):
         pw = request.form.get("new_password") or ""
         if len(pw) < 6:
             flash("Password must be at least 6 characters.", "danger")
-        else:
-            u.set_password(pw)
-            db.session.commit()
+        elif auth_service.consume_reset_token(token, pw):
             flash("Password updated successfully. Please sign in.", "success")
+            return redirect(url_for("web.login"))
+        else:
+            flash("Invalid or expired reset token.", "danger")
             return redirect(url_for("web.login"))
     return render_template("auth/reset_password.html", token=token)
 
@@ -246,12 +273,12 @@ def admin_datasets():
             f = request.files.get("file")
             name = (request.form.get("name") or (f.filename if f else "")).strip()
             desc = (request.form.get("description") or "").strip()
-            if not f or not f.filename.endswith(".csv"):
-                flash("Please select a valid CSV file.", "danger")
-            else:
+            try:
                 dv = upload_dataset(name, desc, f, session["user_id"], chain=getattr(current_app, "chain", None))
                 _log_web_audit("UPLOAD_DATASET", "/admin/datasets", {"dataset_version_id": dv.id})
                 flash(f"Dataset '{name}' v{dv.version_no} uploaded ({dv.rows} rows).", "success")
+            except ValueError as exc:
+                flash(str(exc), "danger")
         elif action == "edit":
             ds_id = int(request.form.get("dataset_id"))
             ds = Dataset.query.get_or_404(ds_id)
@@ -653,13 +680,14 @@ def user_predict():
                 flash(str(exc), "danger")
         elif mode == "bulk":
             f = request.files.get("file")
-            if not f or not f.filename.endswith(".csv"):
-                flash("Please upload a valid CSV file.", "danger")
-            else:
+            try:
+                validate_csv_upload(f)
                 df = pd.read_csv(f)
                 batch_id = predict_bulk(model_id, df, session["user_id"])
                 _log_web_audit("USER_PREDICT_BULK", "/user/predict", {"batch_id": batch_id, "rows": len(df)})
                 flash(f"Bulk prediction complete ({len(df)} rows).", "success")
+            except ValueError as exc:
+                flash(str(exc), "danger")
 
     return render_template("user/predict.html", models=models, result=result, batch_id=batch_id, form_data=form_data)
 
@@ -818,8 +846,29 @@ def user_supplychain():
                 flash(f"Shipment {serial} anchored on-chain and locked against alteration.", "success")
             return redirect(url_for("web.user_supplychain"))
 
-    products = Product.query.order_by(Product.updated_at.desc()).all()
-    events = ChainEvent.query.order_by(ChainEvent.created_at.desc()).limit(40).all()
+    if user_role == "admin":
+        products = Product.query.order_by(Product.updated_at.desc()).all()
+        events = ChainEvent.query.order_by(ChainEvent.created_at.desc()).limit(40).all()
+    else:
+        uname = session.get("username")
+        products = (
+            Product.query.filter(
+                (Product.sender_username == uname)
+                | (Product.receiver_username == uname)
+                | (Product.current_owner == uname)
+            )
+            .order_by(Product.updated_at.desc())
+            .all()
+        )
+        serials = [p.serial for p in products]
+        events = (
+            ChainEvent.query.filter(ChainEvent.serial.in_(serials))
+            .order_by(ChainEvent.created_at.desc())
+            .limit(40)
+            .all()
+            if serials
+            else []
+        )
     receivers = User.query.filter(User.role == "receiver").order_by(User.username.asc()).all()
     return render_template(
         "user/supplychain.html",

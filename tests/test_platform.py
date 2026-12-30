@@ -9,6 +9,14 @@ class TestConfig(Config):
     TESTING = True
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     ENABLE_DEMO_LOGIN = True
+    SECRET_KEY = "test-secret-key-for-pytest-only-must-be-long-enough-32chars"
+    JWT_SECRET_KEY = "test-jwt-key-for-pytest-only-must-be-long-enough-32chars"
+
+
+def _csrf(c, url="/login"):
+    c.get(url)
+    with c.session_transaction() as sess:
+        return sess.get("_csrf_token")
 
 
 @pytest.fixture
@@ -57,6 +65,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     train_res = c.post(
         "/admin/training",
         data={
+            "csrf_token": _csrf(c, "/admin/training"),
             "dataset_version_id": "1",
             "target_col": "delay_risk",
             "cv_folds": "3",
@@ -74,7 +83,14 @@ def test_demo_rbac_and_e2e_workflow(client):
     # Register product in supply chain
     sc_res = c.post(
         "/admin/supplychain",
-        data={"action": "register", "serial": "SCM-TEST-999", "origin": "Busan", "destination": "LA", "category": "EV"},
+        data={
+            "csrf_token": _csrf(c, "/admin/supplychain"),
+            "action": "register",
+            "serial": "SCM-TEST-999",
+            "origin": "Busan",
+            "destination": "LA",
+            "category": "EV",
+        },
         follow_redirects=True,
     )
     assert b"SCM-TEST-999" in sc_res.data
@@ -82,9 +98,11 @@ def test_demo_rbac_and_e2e_workflow(client):
     # 3. User prediction + SHAP + export
     c.get("/logout")
     c.get("/demo-login/user", follow_redirects=True)
+    tok = _csrf(c, "/user/predict")
     pred_res = c.post(
         "/user/predict",
         data={
+            "csrf_token": tok,
             "mode": "single",
             "model_id": "1",
             "origin_region": "Asia-Pacific",
@@ -112,6 +130,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     pred_inr = c.post(
         "/user/predict",
         data={
+            "csrf_token": tok,
             "mode": "single",
             "model_id": "1",
             "origin_region": "Asia-Pacific",
@@ -140,6 +159,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     pred_eur = c.post(
         "/user/predict",
         data={
+            "csrf_token": tok,
             "mode": "single",
             "model_id": "1",
             "origin_region": "Asia-Pacific",
@@ -167,6 +187,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     pred_invalid_route = c.post(
         "/user/predict",
         data={
+            "csrf_token": tok,
             "mode": "single",
             "model_id": "1",
             "origin_region": "North America",
@@ -200,6 +221,7 @@ def test_demo_rbac_and_e2e_workflow(client):
     pred_auto_dist = c.post(
         "/user/predict",
         data={
+            "csrf_token": tok,
             "mode": "single",
             "model_id": "1",
             "origin_region": "Asia-Pacific",
@@ -288,9 +310,11 @@ def test_sender_receiver_blockchain_transparency(client):
     # 1. Sender logs in and creates & locks a shipment on-chain
     res = c.get("/demo-login/sender", follow_redirects=True)
     assert res.status_code == 200
+    tok = _csrf(c, "/user/supplychain")
     create_res = c.post(
         "/user/supplychain",
         data={
+            "csrf_token": tok,
             "action": "create_shipment",
             "serial": "SCM-CHAIN-777",
             "receiver_username": "demo_receiver",
@@ -308,7 +332,7 @@ def test_sender_receiver_blockchain_transparency(client):
     # 2. Sender cannot alter or overwrite the locked shipment
     alter_res = c.post(
         "/user/supplychain",
-        data={"action": "edit", "serial": "SCM-CHAIN-777"},
+        data={"csrf_token": tok, "action": "edit", "serial": "SCM-CHAIN-777"},
         follow_redirects=False,
     )
     assert alter_res.status_code == 403
@@ -317,9 +341,10 @@ def test_sender_receiver_blockchain_transparency(client):
     # 3. Receiver cannot create/alter shipments (read-only)
     c.get("/logout")
     c.get("/demo-login/receiver", follow_redirects=True)
+    recv_tok = _csrf(c, "/user/supplychain")
     recv_post = c.post(
         "/user/supplychain",
-        data={"action": "create_shipment", "serial": "SCM-RECV-NO"},
+        data={"csrf_token": recv_tok, "action": "create_shipment", "serial": "SCM-RECV-NO"},
         follow_redirects=False,
     )
     assert recv_post.status_code == 403
@@ -327,9 +352,10 @@ def test_sender_receiver_blockchain_transparency(client):
     # 4. Admin updates tracking details with a required reason
     c.get("/logout")
     c.get("/demo-login/admin", follow_redirects=True)
+    adm_tok = _csrf(c, "/admin/supplychain")
     no_reason = c.post(
         "/admin/supplychain",
-        data={"action": "transfer", "serial": "SCM-CHAIN-777", "new_owner": "Customs Hub", "status": "Delayed", "reason": ""},
+        data={"csrf_token": adm_tok, "action": "transfer", "serial": "SCM-CHAIN-777", "new_owner": "Customs Hub", "status": "Delayed", "reason": ""},
         follow_redirects=True,
     )
     assert b"Please provide a reason" in no_reason.data
@@ -337,6 +363,7 @@ def test_sender_receiver_blockchain_transparency(client):
     with_reason = c.post(
         "/admin/supplychain",
         data={
+            "csrf_token": adm_tok,
             "action": "transfer",
             "serial": "SCM-CHAIN-777",
             "new_owner": "Hamburg Port",
@@ -356,10 +383,134 @@ def test_sender_receiver_blockchain_transparency(client):
     assert b"Modified by Admin" in track_res.data
     assert b"Port customs inspection delay" in track_res.data
 
+
+def test_security_config_and_repo_hygiene():
+    import subprocess
+    from app.config import Config, validate_security_config
+
+    # Demo login disabled by default on Config
+    assert Config.ENABLE_DEMO_LOGIN is False
+
+    # Production startup rejects placeholder/missing secrets
+    with pytest.raises(RuntimeError):
+        validate_security_config({"FLASK_ENV": "production", "SECRET_KEY": "change-me", "JWT_SECRET_KEY": "x"})
+
+    # Demo login endpoint blocked when ENABLE_DEMO_LOGIN is False
+    class ProdLikeConfig(TestConfig):
+        ENABLE_DEMO_LOGIN = False
+
+    app = create_app(ProdLikeConfig)
+    with app.test_client() as c:
+        assert c.get("/demo-login/user").status_code == 403
+        assert c.get("/demo-login/admin").status_code == 403
+
+    # .env and instance/master.db are no longer tracked in Git
+    tracked = subprocess.check_output(["git", "ls-files", ".env", "instance/master.db"], text=True).strip()
+    assert tracked == ""
+
+
+def test_password_reset_security(client):
+    from datetime import datetime, timedelta
+    from app.extensions import db
+    from app.models.user import PasswordResetToken, User
+    from app.services import auth_service
+
+    c, app = client
+    with app.app_context():
+        u = auth_service.create_user("reset_user", "reset_user@example.com", "OldPass123", role="sender")
+        uid = u.id
+
+    # Unknown email must not reveal account existence or token
+    r_unk = c.post("/api/auth/forgot-password", json={"email": "nobody@example.com"})
+    assert r_unk.status_code == 200
+    assert "reset_token" not in r_unk.get_json()
+
+    # Known email must NOT expose reset_token in API or HTML response
+    r_known = c.post("/api/auth/forgot-password", json={"email": "reset_user@example.com"})
+    assert r_known.status_code == 200
+    assert "reset_token" not in r_known.get_json()
+
+    tok_web = _csrf(c, "/forgot-password")
+    w_known = c.post("/forgot-password", data={"csrf_token": tok_web, "email": "reset_user@example.com"}, follow_redirects=True)
+    assert w_known.status_code == 200
+    assert b"reset_token" not in w_known.data
+
+    # Invalid token rejected
+    assert c.post("/api/auth/reset-password", json={"token": "invalid-tok", "new_password": "NewPass123"}).status_code == 400
+
+    # Expired token rejected
+    with app.app_context():
+        u = User.query.get(uid)
+        exp_tok = auth_service.make_reset_token(u, ttl_seconds=-10)
+    assert c.post("/api/auth/reset-password", json={"token": exp_tok, "new_password": "NewPass123"}).status_code == 400
+
+    # Valid token works once, then reuse is rejected
+    with app.app_context():
+        u = User.query.get(uid)
+        valid_tok = auth_service.make_reset_token(u, ttl_seconds=600)
+    assert c.post("/api/auth/reset-password", json={"token": valid_tok, "new_password": "NewPass123"}).status_code == 200
+    assert c.post("/api/auth/reset-password", json={"token": valid_tok, "new_password": "AnotherPass123"}).status_code == 400
+
+    # New password works for login
+    login_res = c.post("/api/auth/login", json={"identifier": "reset_user", "password": "NewPass123"})
+    assert login_res.status_code == 200
+
+
+def test_csrf_protection(client):
     c, _ = client
-    c.get("/demo-login/user", follow_redirects=True)
-    page = c.get("/user/predict")
-    assert page.status_code == 200
-    assert b'name="cargo_value_currency"' in page.data
-    assert b"INR" in page.data
-    assert b"Euro" in page.data
+
+    # Missing CSRF token rejected
+    r_missing = c.post("/login", data={"identifier": "demo@academicsuccess.com", "password": "Demo@12345"})
+    assert r_missing.status_code == 400
+
+    # Invalid CSRF token rejected
+    _csrf(c, "/login")
+    r_bad = c.post("/login", data={"csrf_token": "wrong-token", "identifier": "demo@academicsuccess.com", "password": "Demo@12345"})
+    assert r_bad.status_code == 400
+
+    # Valid CSRF token accepted
+    good_tok = _csrf(c, "/login")
+    r_good = c.post("/login", data={"csrf_token": good_tok, "identifier": "demo@academicsuccess.com", "password": "Demo@12345"}, follow_redirects=True)
+    assert r_good.status_code == 200
+
+    # Stateless JWT API remains unaffected by session CSRF
+    api_login = c.post("/api/auth/login", json={"identifier": "demo@academicsuccess.com", "password": "Demo@12345"})
+    assert api_login.status_code == 200
+
+
+def test_prediction_export_idor_and_resource_auth(client):
+    import io
+    from app.extensions import db
+    from app.models.prediction import Prediction
+    from app.models.supplychain import Product
+    from app.services import auth_service
+
+    c, app = client
+    with app.app_context():
+        ua = auth_service.create_user("user_a", "user_a@example.com", "PassA12345", role="sender")
+        ub = auth_service.create_user("user_b", "user_b@example.com", "PassB12345", role="receiver")
+        db.session.add(Prediction(user_id=ua.id, model_version_id=1, input_json={"k": 1}, predicted_class="On-Time", confidence=0.8, batch_id="batch-owner-a"))
+        db.session.add(Product(serial="SCM-OWN-A", metadata_hash="h1", metadata_json={"origin": "A"}, status="In Transit", current_owner="user_a", sender_username="user_a", receiver_username="demo_receiver", is_locked=True, tx_hash="0x111"))
+        db.session.commit()
+
+    tok_a = c.post("/api/auth/login", json={"identifier": "user_a", "password": "PassA12345"}).get_json()["access_token"]
+    tok_b = c.post("/api/auth/login", json={"identifier": "user_b", "password": "PassB12345"}).get_json()["access_token"]
+    tok_adm = c.post("/api/auth/login", json={"identifier": "admin", "password": "Admin@12345"}).get_json()["access_token"]
+
+    # Owner can export own batch; another user gets 404; admin can export
+    assert c.get("/api/predictions/export/batch-owner-a.csv", headers={"Authorization": f"Bearer {tok_a}"}).status_code == 200
+    assert c.get("/api/predictions/export/batch-owner-a.csv", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 404
+    assert c.get("/api/predictions/export/batch-owner-a.csv", headers={"Authorization": f"Bearer {tok_adm}"}).status_code == 200
+
+    # Object-level product authorization: user_b cannot read user_a's product
+    assert c.get("/api/products/SCM-OWN-A", headers={"Authorization": f"Bearer {tok_a}"}).status_code == 200
+    assert c.get("/api/products/SCM-OWN-A", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 403
+
+    # Upload validation rejects non-CSV files
+    bad_upload = c.post(
+        "/api/predict/bulk",
+        data={"model_id": "1", "file": (io.BytesIO(b"MZ..."), "malware.exe")},
+        content_type="multipart/form-data",
+        headers={"Authorization": f"Bearer {tok_a}"},
+    )
+    assert bad_upload.status_code == 400

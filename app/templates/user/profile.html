@@ -9,6 +9,7 @@
     {% if user.is_demo %}<span class="badge bg-warning-subtle text-warning">DEMO ACCOUNT</span>{% endif %}
   </div>
   <form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
     <div class="mb-3">
       <label class="form-label small fw-semibold">Email</label>
       <input type="text" class="form-control" value="{{ user.email }}" disabled />

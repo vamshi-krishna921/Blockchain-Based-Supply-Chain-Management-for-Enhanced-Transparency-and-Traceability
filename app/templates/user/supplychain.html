@@ -21,6 +21,7 @@
 <div class="card p-3 mb-4">
   <h2 class="h6 fw-bold mb-3"><i class="bi bi-lock me-1 text-primary"></i>Create &amp; Lock Shipment On-Chain (Sender)</h2>
   <form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
     <input type="hidden" name="action" value="create_shipment" />
     <div class="row g-2">
       <div class="col-md-3">

@@ -6,6 +6,7 @@
 <div class="card p-4" style="max-width: 820px;">
   <h2 class="h5 fw-bold mb-3">Train &amp; Anchor Supply Chain Risk Classifiers</h2>
   <form method="POST" id="trainForm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
     <div class="row g-3">
       <div class="col-md-6">
         <label class="form-label small fw-semibold">Dataset Version</label>

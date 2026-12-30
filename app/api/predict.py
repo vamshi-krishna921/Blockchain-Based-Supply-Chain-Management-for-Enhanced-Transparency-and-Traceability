@@ -5,6 +5,7 @@ from flask_jwt_extended import get_jwt
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from ..models.prediction import Prediction
+from ..services.dataset_service import validate_csv_upload
 from ..services.predict_service import predict_single, predict_bulk
 from ..utils.decorators import user_required, audit
 
@@ -25,7 +26,11 @@ def predict_one():
 @audit("PREDICT_BULK")
 def predict_many():
     model_id = int(request.form["model_id"])
-    file = request.files["file"]
+    file = request.files.get("file")
+    try:
+        validate_csv_upload(file)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     df = pd.read_csv(file)
     batch = predict_bulk(model_id, df, int(get_jwt()["sub"]))
     return jsonify(batch_id=batch, rows=len(df)), 201
@@ -52,7 +57,15 @@ def history():
 @bp.get("/predictions/export/<batch_id>.<fmt>")
 @user_required
 def export(batch_id, fmt):
-    rows = Prediction.query.filter_by(batch_id=batch_id).all()
+    claims = get_jwt()
+    uid = int(claims["sub"])
+    role = claims.get("role")
+    q = Prediction.query.filter_by(batch_id=batch_id)
+    if role != "admin":
+        q = q.filter_by(user_id=uid)
+    rows = q.all()
+    if not rows:
+        return jsonify(error="Prediction batch not found"), 404
     if fmt == "csv":
         df = pd.DataFrame([
             {

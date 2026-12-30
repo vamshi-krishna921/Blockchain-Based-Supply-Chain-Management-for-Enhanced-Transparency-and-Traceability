@@ -8,6 +8,7 @@
     <div class="card p-3 h-100">
       <h2 class="h6 fw-bold mb-3">Register New Product Batch</h2>
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
         <input type="hidden" name="action" value="register" />
         <div class="row g-2">
           <div class="col-md-6"><input type="text" name="serial" class="form-control form-control-sm" placeholder="Serial (e.g. SCM-2026-009)" required /></div>
@@ -24,6 +25,7 @@
     <div class="card p-3 h-100">
       <h2 class="h6 fw-bold mb-3">Admin Override / Update Tracking Details</h2>
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
         <input type="hidden" name="action" value="transfer" />
         <div class="row g-2">
           <div class="col-md-4">

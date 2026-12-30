@@ -14,12 +14,15 @@ bp = Blueprint("datasets", __name__)
 @admin_required
 @audit("UPLOAD_DATASET")
 def upload():
-    file = request.files["file"]
-    name = request.form.get("name", file.filename)
+    file = request.files.get("file")
+    name = request.form.get("name", file.filename if file else "")
     desc = request.form.get("description", "")
-    dv = upload_dataset(
-        name, desc, file, owner_id=int(get_jwt()["sub"]), chain=getattr(current_app, "chain", None)
-    )
+    try:
+        dv = upload_dataset(
+            name, desc, file, owner_id=int(get_jwt()["sub"]), chain=getattr(current_app, "chain", None)
+        )
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     return (
         jsonify(
             id=dv.id,

@@ -8,6 +8,7 @@
     <div class="card p-3">
       <h2 class="h6 fw-bold mb-3">Upload New CSV Dataset</h2>
       <form method="POST" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
         <input type="hidden" name="action" value="upload" />
         <div class="mb-3">
           <label class="form-label small fw-semibold">Dataset Name</label>
@@ -49,6 +50,7 @@
                   <a href="{{ url_for('web.admin_datasets', preview=d.id) }}" class="btn btn-outline-primary btn-sm">Preview</a>
                   <a href="{{ url_for('web.admin_dataset_download', ds_id=d.id) }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-download"></i></a>
                   <form method="POST" onsubmit="return confirm('Delete this dataset?');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
                     <input type="hidden" name="action" value="delete" />
                     <input type="hidden" name="dataset_id" value="{{ d.id }}" />
                     <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i></button>

@@ -34,6 +34,7 @@
     <div class="card p-4">
       <h2 class="h6 fw-bold mb-3">Single Shipment Prediction</h2>
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
         <input type="hidden" name="mode" value="single" />
         <div class="row g-3">
           <div class="col-md-12">
@@ -137,6 +138,7 @@
     <div class="card p-4">
       <h2 class="h6 fw-bold mb-3">Bulk CSV Prediction</h2>
       <form method="POST" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
         <input type="hidden" name="mode" value="bulk" />
         <div class="mb-3">
           <label class="form-label small fw-semibold">Model</label>

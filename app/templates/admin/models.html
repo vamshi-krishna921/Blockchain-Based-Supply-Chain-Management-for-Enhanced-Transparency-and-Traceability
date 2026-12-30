@@ -33,6 +33,7 @@
           <td class="d-flex gap-1">
             <a href="{{ url_for('web.admin_results', model_id=mv.id) }}" class="btn btn-outline-primary btn-sm">Results</a>
             <form method="POST">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
               <input type="hidden" name="model_id" value="{{ mv.id }}" />
               <input type="hidden" name="status" value="{{ 'inactive' if mv.status == 'active' else 'active' }}" />
               <button class="btn btn-sm {% if mv.status == 'active' %}btn-outline-warning{% else %}btn-outline-success{% endif %}">

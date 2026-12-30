@@ -96,10 +96,19 @@ def transfer_product():
     return jsonify(status=p.status, tx_hash=tx_hash)
 
 
+def _is_authorized_for_product(p: Product, claims: dict) -> bool:
+    if claims.get("role") == "admin":
+        return True
+    uname = claims.get("username")
+    return bool(uname and uname in (p.sender_username, p.receiver_username, p.current_owner))
+
+
 @bp.get("/products/<serial>")
 @jwt_required()
 def get_product(serial):
     p = Product.query.filter_by(serial=serial).first_or_404()
+    if not _is_authorized_for_product(p, get_jwt()):
+        return jsonify(error="Forbidden"), 403
     history = []
     if getattr(current_app, "chain", None):
         try:
@@ -132,6 +141,15 @@ def get_product(serial):
 @bp.get("/products")
 @jwt_required()
 def list_products():
+    claims = get_jwt()
+    q = Product.query
+    if claims.get("role") != "admin":
+        uname = claims.get("username")
+        q = q.filter(
+            (Product.sender_username == uname)
+            | (Product.receiver_username == uname)
+            | (Product.current_owner == uname)
+        )
     return jsonify([
         {
             "serial": p.serial,
@@ -141,5 +159,5 @@ def list_products():
             "metadata_hash": p.metadata_hash,
             "updated_at": p.updated_at.isoformat() if p.updated_at else None,
         }
-        for p in Product.query.order_by(Product.updated_at.desc()).all()
+        for p in q.order_by(Product.updated_at.desc()).all()
     ])

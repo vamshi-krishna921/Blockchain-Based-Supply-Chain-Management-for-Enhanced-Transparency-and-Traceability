@@ -61,16 +61,16 @@ def logout():
 def forgot_password():
     u = User.query.filter_by(email=(request.json or {}).get("email")).first()
     if u:
-        return jsonify(reset_token=auth_service.make_reset_token(u))
-    return jsonify(msg="If email exists, reset link sent")
+        auth_service.make_reset_token(u)
+    return jsonify(msg="If that email is registered, a password reset link has been issued.")
 
 
 @bp.post("/auth/reset-password")
 def reset_password():
     d = request.json or {}
-    u = auth_service.verify_reset_token(d.get("token", ""))
-    if not u:
-        return jsonify(msg="Invalid/expired"), 400
-    u.set_password(d["new_password"])
-    db.session.commit()
+    new_pw = d.get("new_password", "")
+    if len(new_pw) < 6:
+        return jsonify(msg="Password must be at least 6 characters"), 400
+    if not auth_service.consume_reset_token(d.get("token", ""), new_pw):
+        return jsonify(msg="Invalid or expired reset token"), 400
     return jsonify(msg="Password updated")

@@ -8,6 +8,7 @@
     <div class="card p-3">
       <h2 class="h6 fw-bold mb-3">Configure Preprocessing</h2>
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
         <div class="mb-3">
           <label class="form-label small fw-semibold">Dataset Version</label>
           <select name="dataset_version_id" class="form-select" required>
