@@ -8,6 +8,7 @@ from .shipment import (
     TransporterAssignment,
     ShipmentEvent,
 )
+from .wallet import Wallet, WalletTransaction, ShipmentEscrow
 from .dataset import Dataset, DatasetVersion, PreprocessingConfig
 from .model import ModelVersion, ModelMetric
 from .prediction import Prediction
@@ -25,6 +26,9 @@ __all__ = [
     "RouteSegment",
     "TransporterAssignment",
     "ShipmentEvent",
+    "Wallet",
+    "WalletTransaction",
+    "ShipmentEscrow",
     "Dataset",
     "DatasetVersion",
     "PreprocessingConfig",

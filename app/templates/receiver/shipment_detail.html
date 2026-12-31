@@ -64,6 +64,33 @@
   </div>
 </div>
 
+<div class="alert alert-warning py-2 small fw-semibold mb-3">
+  <i class="bi bi-info-circle me-1"></i>SIMULATED PAYMENT — NO REAL MONEY INVOLVED &middot; Receiver Wallet Balance: <strong>{{ "%.2f"|format(wallet.balance) }} {{ wallet.currency }}</strong>
+</div>
+
+<div class="card p-3 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div>
+      <h2 class="h6 fw-bold mb-1">Product Invoice Escrow</h2>
+      <div class="small text-muted">
+        Agreed Invoice Amount: <strong>{{ "%.2f"|format(escrow.invoice_amount if escrow else 0) }} {{ wallet.currency }}</strong>
+        &middot; Status:
+        <span class="badge {% if escrow and escrow.invoice_status == 'RELEASED' %}bg-success{% elif escrow and escrow.invoice_status == 'LOCKED' %}bg-primary{% else %}bg-secondary{% endif %}">
+          {{ escrow.invoice_status if escrow else 'UNFUNDED' }}
+        </span>
+      </div>
+    </div>
+    {% if escrow and escrow.invoice_amount > 0 and escrow.invoice_status == 'UNFUNDED' %}
+      <form method="POST" action="{{ url_for('receiver.fund_invoice', sid=shipment.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <button type="submit" class="btn btn-primary btn-sm">
+          <i class="bi bi-lock me-1"></i>Fund Invoice Escrow ({{ "%.2f"|format(escrow.invoice_amount) }} {{ wallet.currency }})
+        </button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
 <div class="card p-3 mb-4">
   <h2 class="h6 fw-bold mb-3">Delivery Confirmation</h2>
   {% if shipment.status == 'DELIVERED' %}

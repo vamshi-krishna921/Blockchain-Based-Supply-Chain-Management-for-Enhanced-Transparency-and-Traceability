@@ -1,5 +1,6 @@
 import os
 import secrets
+from decimal import Decimal, InvalidOperation
 
 _PLACEHOLDER_MARKERS = (
     "change-me",
@@ -49,6 +50,10 @@ class Config:
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     WTF_CSRF_ENABLED = True
+    try:
+        STARTER_WALLET_CREDITS = Decimal(os.getenv("STARTER_WALLET_CREDITS", "0.00"))
+    except (InvalidOperation, ValueError):
+        STARTER_WALLET_CREDITS = Decimal("0.00")
 
 
 def validate_security_config(config_obj) -> None:

@@ -1,6 +1,7 @@
 import hashlib
 import json
 from datetime import datetime
+from decimal import Decimal
 from ..extensions import db
 
 GENESIS_EVENT_HASH = "0" * 64
@@ -99,6 +100,8 @@ class RouteSegment(db.Model):
     source_hub_id = db.Column(db.Integer, db.ForeignKey("hubs.id"), nullable=False)
     destination_hub_id = db.Column(db.Integer, db.ForeignKey("hubs.id"), nullable=False)
     status = db.Column(db.String(32), nullable=False, default="PENDING")
+    transport_fee = db.Column(db.Numeric(14, 2), nullable=False, default=Decimal("0.00"), server_default="0.00")
+    payment_status = db.Column(db.String(20), nullable=False, default="UNPAID", server_default="UNPAID")
 
     __table_args__ = (db.UniqueConstraint("shipment_id", "sequence_number", name="uq_route_segment_seq"),)
 

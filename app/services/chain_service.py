@@ -141,16 +141,15 @@ class ShipmentRegistryClient:
         return bool(self.contract.functions.verifyEvent(int(shipment_id), int(sequence_number), b32).call())
 
 
-def record_shipment_event(
+def build_shipment_event(
     shipment_id: int,
     actor_id: int,
     event_type: str,
     description: str,
     route_segment_id: int = None,
     timestamp=None,
-    registry=None,
-):
-    """Persist an append-only ShipmentEvent (PENDING) and anchor its SHA-256 hash on-chain."""
+) -> "ShipmentEvent":
+    """Create an uncommitted, hash-linked ShipmentEvent inside the caller's transaction."""
     from datetime import datetime, timezone
     from ..extensions import db
     from ..models.shipment import GENESIS_EVENT_HASH, ShipmentEvent, _normalize_utc, compute_shipment_event_hash
@@ -187,8 +186,30 @@ def record_shipment_event(
         blockchain_status="PENDING",
     )
     db.session.add(ev)
-    db.session.commit()
+    return ev
 
+
+def record_shipment_event(
+    shipment_id: int,
+    actor_id: int,
+    event_type: str,
+    description: str,
+    route_segment_id: int = None,
+    timestamp=None,
+    registry=None,
+):
+    """Persist an append-only ShipmentEvent (PENDING) and anchor its SHA-256 hash on-chain."""
+    from ..extensions import db
+
+    ev = build_shipment_event(
+        shipment_id=shipment_id,
+        actor_id=actor_id,
+        event_type=event_type,
+        description=description,
+        route_segment_id=route_segment_id,
+        timestamp=timestamp,
+    )
+    db.session.commit()
     return _anchor_existing_event(ev, registry=registry)
 
 

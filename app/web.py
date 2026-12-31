@@ -34,9 +34,11 @@ from .models.model import ModelMetric, ModelVersion
 from .models.prediction import Prediction
 from .models.supplychain import ChainEvent, Product
 from .models.user import User
+from .models.wallet import Wallet, WalletTransaction
 from .services import auth_service
 from .services.dataset_service import upload_dataset, validate_csv_upload
 from .services.predict_service import convert_to_usd, predict_bulk, predict_single, resolve_distance_km
+from .services.wallet_service import admin_credit_wallet, get_or_create_wallet
 from .tasks.training_tasks import run_training_pipeline
 from .utils.decorators import dashboard_endpoint_for_role, web_login_required
 
@@ -591,6 +593,47 @@ def admin_settings():
             flash("Admin profile updated.", "success")
         return redirect(url_for("web.admin_settings"))
     return render_template("admin/settings.html", admin_user=admin_user)
+
+
+@web_bp.route("/admin/wallets")
+@web_login_required("admin")
+def admin_wallets():
+    users = User.query.order_by(User.id.asc()).all()
+    wallets = {u.id: get_or_create_wallet(u.id) for u in users}
+    recent_txns = (
+        db.session.query(WalletTransaction, Wallet, User)
+        .join(Wallet, WalletTransaction.wallet_id == Wallet.id)
+        .join(User, Wallet.user_id == User.id)
+        .order_by(WalletTransaction.created_at.desc(), WalletTransaction.id.desc())
+        .limit(40)
+        .all()
+    )
+    return render_template("admin/wallets.html", users=users, wallets=wallets, recent_txns=recent_txns)
+
+
+@web_bp.route("/admin/wallets/<int:user_id>/credit", methods=["POST"])
+@web_login_required("admin")
+def admin_wallet_credit(user_id):
+    amount = request.form.get("amount", "")
+    description = request.form.get("description", "")
+    idem_key = (request.form.get("idempotency_key") or "").strip() or f"admin-credit-{user_id}-{uuid.uuid4().hex[:12]}"
+    try:
+        txn = admin_credit_wallet(
+            admin_id=session["user_id"],
+            user_id=user_id,
+            amount=amount,
+            description=description,
+            idempotency_key=idem_key,
+        )
+        _log_web_audit(
+            "ADMIN_WALLET_CREDIT",
+            f"/admin/wallets/{user_id}/credit",
+            {"amount": str(txn.amount), "idempotency_key": txn.idempotency_key},
+        )
+        flash(f"Credited {txn.amount} SIM_INR to user #{user_id}.", "success")
+    except (ValueError, LookupError, PermissionError) as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("web.admin_wallets"))
 
 
 # ---------------------------------------------------------------------------

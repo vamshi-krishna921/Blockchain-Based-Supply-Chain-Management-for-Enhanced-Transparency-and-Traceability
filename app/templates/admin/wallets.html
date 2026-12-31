@@ -1,0 +1,87 @@
+{% extends "partials/dashboard_layout.html" %}
+{% block title %}Simulated Wallets — ChainPulse SCM{% endblock %}
+{% block page_title %}Admin Simulated Wallet Management{% endblock %}
+
+{% block content %}
+<div class="alert alert-warning d-flex align-items-center justify-content-between small fw-semibold mb-4">
+  <span><i class="bi bi-info-circle me-2"></i>SIMULATED PAYMENT — NO REAL MONEY INVOLVED</span>
+  <span class="badge bg-dark">Currency: SIM_INR</span>
+</div>
+
+<div class="card p-3 mb-4">
+  <h2 class="h6 fw-bold mb-3">User Simulated Wallets &amp; Credit Issuance</h2>
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>User</th>
+          <th>Role</th>
+          <th>Wallet Balance</th>
+          <th>Credit Simulated Funds</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        {% set w = wallets.get(u.id) %}
+        <tr>
+          <td>
+            <div class="fw-semibold">{{ u.username }}</div>
+            <div class="small text-muted">{{ u.email }}</div>
+          </td>
+          <td><span class="badge bg-primary-subtle text-primary">{{ u.role }}</span></td>
+          <td class="fw-bold">{{ "%.2f"|format(w.balance) if w else "0.00" }} {{ w.currency if w else "SIM_INR" }}</td>
+          <td>
+            <form method="POST" action="{{ url_for('web.admin_wallet_credit', user_id=u.id) }}" class="row g-1 align-items-center">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+              <div class="col-md-3">
+                <input type="number" step="0.01" min="0.01" name="amount" class="form-control form-control-sm" placeholder="Amount" required />
+              </div>
+              <div class="col-md-6">
+                <input type="text" name="description" class="form-control form-control-sm" placeholder="Credit description" required />
+              </div>
+              <div class="col-md-3">
+                <button type="submit" class="btn btn-primary btn-sm w-100">Issue Credit</button>
+              </div>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card p-3">
+  <h2 class="h6 fw-bold mb-3">Recent Simulated Wallet Transactions</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>User</th>
+          <th>Type</th>
+          <th>Amount</th>
+          <th>Balance After</th>
+          <th>Description</th>
+          <th>Idempotency Key</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for txn, w, u in recent_txns %}
+        <tr>
+          <td class="small text-muted">{{ txn.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+          <td class="small fw-semibold">{{ u.username }}</td>
+          <td><span class="badge bg-success-subtle text-success">{{ txn.txn_type }}</span></td>
+          <td class="fw-semibold">+{{ "%.2f"|format(txn.amount) }}</td>
+          <td>{{ "%.2f"|format(txn.balance_after) }}</td>
+          <td class="small">{{ txn.description }}</td>
+          <td><code class="small">{{ txn.idempotency_key }}</code></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted py-3">No simulated wallet transactions yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

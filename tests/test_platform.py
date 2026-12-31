@@ -1289,6 +1289,7 @@ def test_phase4b3_receiver_portal(client):
             segments=[{"source_hub_id": hubs[3].id, "destination_hub_id": hubs[4].id}],
             registry=None,
         )
+        sender_id, r1_id = sender.id, r1.id
         s1_id, s2_id = s1.id, s2.id
         s1_seg_id, tr_id = s1.segments[0].id, tr.id
         s1_track, s2_track = s1.tracking_number, s2.tracking_number
@@ -1333,9 +1334,14 @@ def test_phase4b3_receiver_portal(client):
     )
     assert b"after all route segments are completed" in early_conf.data
 
-    # Complete segment, then confirm delivery -> DELIVERED + DeliveryConfirmed
+    # Complete segment, then fund invoice escrow and confirm delivery -> DELIVERED + DeliveryConfirmed
     with app.app_context():
         update_segment_milestone(s1_seg_id, tr_id, "SegmentCompleted", "Arrived at Bengaluru", registry=app.shipment_chain)
+        from app.services.wallet_service import admin_credit_wallet, configure_shipment_payments, fund_invoice_escrow
+        adm = User.query.filter_by(role="admin").first()
+        admin_credit_wallet(adm.id, r1_id, "15000.00", "Receiver topup", f"p4b3-topup-{s1_id}")
+        configure_shipment_payments(s1_id, sender_id, "15000.00", {s1_seg_id: "0.00"})
+        fund_invoice_escrow(s1_id, r1_id)
 
     ok_conf = c.post(
         f"/receiver/shipments/{s1_id}/confirm",
@@ -1522,13 +1528,21 @@ def test_phase4c_e2e_multi_segment_lifecycle(client):
     assert c.get(f"/receiver/shipments/{ship_id}").status_code == 403
     _logout(c)
 
-    # G. t2 completes Seg 2 -> Receiver confirms delivery -> DELIVERED + full hash chain intact
+    # G. t2 completes Seg 2 -> Receiver funds invoice & confirms delivery -> DELIVERED + full hash chain intact
     t2_tok2 = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": t2_tok2, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
     t2_det_tok2 = _csrf(c, f"/transporter/assignments/{a2_id}")
     for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
         c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t2_det_tok2, "assignment_id": str(a2_id), "event_type": ev_name}, follow_redirects=True)
     _logout(c)
+
+    with app.app_context():
+        from app.services.wallet_service import admin_credit_wallet, configure_shipment_payments, fund_invoice_escrow
+        adm = User.query.filter_by(role="admin").first()
+        ship_obj = db.session.get(Shipment, ship_id)
+        admin_credit_wallet(adm.id, recv_id, "24000.00", "E2E receiver topup", f"p4c-topup-{ship_id}")
+        configure_shipment_payments(ship_id, ship_obj.sender_id, "24000.00", {seg1_id: "0.00", seg2_id: "0.00"})
+        fund_invoice_escrow(ship_id, recv_id)
 
     r_tok2 = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": r_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
@@ -1553,6 +1567,295 @@ def test_phase4c_e2e_multi_segment_lifecycle(client):
             assert evs[i].blockchain_tx_hash is None
         ver = verify_shipment_history(ship, registry=None)
         assert all(v["checks"]["db_hash_matches"] and v["checks"]["sequence_continuous"] and v["checks"]["previous_hash_continuous"] for v in ver.values())
+
+
+def test_phase5b1_wallet_and_admin_funding(client):
+    from decimal import Decimal
+    from sqlalchemy.exc import IntegrityError
+    from app.extensions import db
+    from app.models import User, Wallet, WalletTransaction
+    from app.services.wallet_service import (
+        admin_credit_wallet,
+        get_or_create_wallet,
+        get_wallet_balance,
+        list_wallet_transactions,
+    )
+
+    c, app = client
+    with app.app_context():
+        admin_u = User.query.filter_by(role="admin").first()
+        sender_u = User.query.filter_by(username="demo_sender").first()
+        recv_u = User.query.filter_by(username="demo_receiver").first()
+
+        # 1. Wallet creation & default 0.00 balance
+        w = get_or_create_wallet(sender_u.id)
+        assert w.balance == Decimal("0.00")
+        assert w.currency == "SIM_INR"
+        assert get_wallet_balance(sender_u.id) == Decimal("0.00")
+
+        # 2. One-wallet-per-user constraint
+        db.session.add(Wallet(user_id=sender_u.id, balance=Decimal("10.00")))
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 3. Negative balance blocked by DB CHECK constraint
+        w = get_or_create_wallet(sender_u.id)
+        w.balance = Decimal("-1.00")
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 4. Admin credit success + transaction record
+        txn = admin_credit_wallet(
+            admin_id=admin_u.id,
+            user_id=sender_u.id,
+            amount="1500.50",
+            description="Initial demo credit",
+            idempotency_key="p5b1-credit-1",
+        )
+        assert txn.txn_type == "ADMIN_CREDIT"
+        assert txn.amount == Decimal("1500.50")
+        assert txn.balance_after == Decimal("1500.50")
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+        assert len(list_wallet_transactions(sender_u.id)) == 1
+
+        # 5. Duplicate idempotency key prevented
+        with pytest.raises(ValueError, match="Duplicate idempotency key"):
+            admin_credit_wallet(
+                admin_id=admin_u.id,
+                user_id=sender_u.id,
+                amount="500.00",
+                description="Retry",
+                idempotency_key="p5b1-credit-1",
+            )
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+
+        # 6. Negative, zero, and invalid decimal inputs rejected
+        for bad_amt in ("0", "0.00", "-100", "abc", 12.34, "NaN", ""):
+            with pytest.raises(ValueError):
+                admin_credit_wallet(admin_u.id, sender_u.id, bad_amt, "Bad", f"bad-{bad_amt}")
+
+        # 7. Non-admin cannot credit wallets (service layer)
+        with pytest.raises(PermissionError):
+            admin_credit_wallet(recv_u.id, sender_u.id, "100.00", "Hack", "non-admin-1")
+
+        # 8. Rollback when ledger insertion fails (balance must remain unchanged)
+        orig_commit = db.session.commit
+        def _fail_commit():
+            raise RuntimeError("Simulated DB commit failure")
+        db.session.commit = _fail_commit
+        try:
+            with pytest.raises(RuntimeError, match="Simulated DB commit failure"):
+                admin_credit_wallet(admin_u.id, sender_u.id, "250.00", "Should rollback", "rollback-1")
+        finally:
+            db.session.commit = orig_commit
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+        assert WalletTransaction.query.filter_by(idempotency_key="rollback-1").first() is None
+
+        sender_id = sender_u.id
+
+    # 9. Unauthorized wallet access & non-admin POST blocked via web routes
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    assert c.get("/admin/wallets").status_code == 302
+    w_tok = _csrf(c, "/sender/dashboard")
+    unauth_post = c.post(f"/admin/wallets/{sender_id}/credit", data={"csrf_token": w_tok, "amount": "500", "description": "Self credit"}, follow_redirects=False)
+    assert unauth_post.status_code == 302
+    _logout(c)
+
+    # 10. Admin web UI (/admin/wallets + POST credit)
+    a_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": a_tok, "identifier": "admin", "password": "Admin@12345"}, follow_redirects=True)
+    page = c.get("/admin/wallets")
+    assert page.status_code == 200
+    assert b"SIMULATED PAYMENT" in page.data
+    adm_tok = _csrf(c, "/admin/wallets")
+    cr_res = c.post(
+        f"/admin/wallets/{sender_id}/credit",
+        data={"csrf_token": adm_tok, "amount": "250.00", "description": "Admin UI topup"},
+        follow_redirects=True,
+    )
+    assert cr_res.status_code == 200
+    assert b"Credited 250.00 SIM_INR" in cr_res.data
+    with app.app_context():
+        assert get_wallet_balance(sender_id) == Decimal("1750.50")
+
+
+def test_phase5b2_simulated_payment_workflow(client):
+    from decimal import Decimal
+    from app.extensions import db
+    from app.models import Hub, RouteSegment, Shipment, ShipmentEscrow, User, WalletTransaction
+    from app.services import auth_service
+    from app.services.shipment_service import (
+        assign_transporter_to_segment,
+        confirm_shipment_delivery,
+        create_sender_shipment,
+        respond_to_assignment,
+        update_segment_milestone,
+    )
+    from app.services.wallet_service import (
+        admin_credit_wallet,
+        configure_shipment_payments,
+        fund_invoice_escrow,
+        fund_transport_escrow,
+        get_wallet_balance,
+        payout_segment_in_tx,
+    )
+
+    c, app = client
+    with app.app_context():
+        adm = User.query.filter_by(role="admin").first()
+        sender = User.query.filter_by(username="demo_sender").first()
+        other_sender = auth_service.create_user("p5b2_other_s", "p5b2_os@example.com", "Pass12345", role="sender")
+        recv = User.query.filter_by(role="receiver").first()
+        t_rej = auth_service.create_user("p5b2_trej", "p5b2_tr@example.com", "Pass12345", role="transporter")
+        t1 = auth_service.create_user("p5b2_t1", "p5b2_t1@example.com", "Pass12345", role="transporter")
+        t2 = auth_service.create_user("p5b2_t2", "p5b2_t2@example.com", "Pass12345", role="transporter")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+
+        # Create 3-segment shipment (Seg1=500, Seg2=0 zero-fee, Seg3=700)
+        ship = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=recv.id,
+            source="Mumbai",
+            destination="Chennai",
+            items=[{"product_name": "Turbine", "quantity": 1, "declared_value": 10000}],
+            segments=[
+                {"source_hub_id": hubs[0].id, "destination_hub_id": hubs[1].id},
+                {"source_hub_id": hubs[1].id, "destination_hub_id": hubs[2].id},
+                {"source_hub_id": hubs[2].id, "destination_hub_id": hubs[3].id},
+            ],
+        )
+        s_id = ship.id
+        seg1_id, seg2_id, seg3_id = [s.id for s in ship.segments]
+
+        # 1. Another sender cannot configure payments (PermissionError)
+        with pytest.raises(PermissionError):
+            configure_shipment_payments(s_id, other_sender.id, "5000.00", {seg1_id: "500.00", seg2_id: "0.00", seg3_id: "700.00"})
+
+        # 2. Sender configures invoice (5000) and segment fees (500 + 0 + 700 = 1200)
+        esc = configure_shipment_payments(s_id, sender.id, "5000.00", {seg1_id: "500.00", seg2_id: "0.00", seg3_id: "700.00"})
+        assert esc.invoice_amount == Decimal("5000.00")
+        assert esc.transport_amount == Decimal("1200.00")
+
+        # 3. Insufficient Sender balance rejected
+        with pytest.raises(ValueError, match="Insufficient wallet balance"):
+            fund_transport_escrow(s_id, sender.id)
+
+        # Fund Sender & Receiver wallets via Admin
+        admin_credit_wallet(adm.id, sender.id, "2000.00", "Sender transport fund", "p5b2-adm-s")
+        admin_credit_wallet(adm.id, recv.id, "3000.00", "Partial receiver fund", "p5b2-adm-r1")
+
+        # 4. Sender funds transport escrow; duplicate funding prevented / idempotent
+        esc = fund_transport_escrow(s_id, sender.id)
+        assert esc.transport_status == "LOCKED"
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+        # Idempotent replay does not double-debit
+        fund_transport_escrow(s_id, sender.id, idempotency_key=f"transport-lock-{s_id}")
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+        # Different key when already LOCKED is rejected
+        with pytest.raises(ValueError, match="already funded"):
+            fund_transport_escrow(s_id, sender.id, idempotency_key="transport-lock-retry-2")
+
+        # Cannot modify segment fees after transport escrow is LOCKED
+        with pytest.raises(ValueError, match="Cannot modify segment transport fees"):
+            configure_shipment_payments(s_id, sender.id, "5000.00", {seg1_id: "600.00", seg2_id: "0.00", seg3_id: "700.00"})
+
+        # 5. Insufficient Receiver balance rejected
+        with pytest.raises(ValueError, match="Insufficient wallet balance"):
+            fund_invoice_escrow(s_id, recv.id)
+
+        admin_credit_wallet(adm.id, recv.id, "3000.00", "Remaining receiver fund", "p5b2-adm-r2")
+        esc = fund_invoice_escrow(s_id, recv.id)
+        assert esc.invoice_status == "LOCKED"
+        assert get_wallet_balance(recv.id) == Decimal("1000.00")
+        with pytest.raises(ValueError, match="already funded"):
+            fund_invoice_escrow(s_id, recv.id, idempotency_key="invoice-lock-retry-2")
+
+        # 6. Assign t_rej to Seg 1 -> reject -> reassign to t1; assign t1 to Seg 2; t2 to Seg 3
+        a_rej = assign_transporter_to_segment(s_id, sender.id, seg1_id, t_rej.id)
+        respond_to_assignment(a_rej.id, t_rej.id, "reject", "Unavailable")
+        a1 = assign_transporter_to_segment(s_id, sender.id, seg1_id, t1.id)
+        a2 = assign_transporter_to_segment(s_id, sender.id, seg2_id, t1.id)
+        a3 = assign_transporter_to_segment(s_id, sender.id, seg3_id, t2.id)
+        respond_to_assignment(a1.id, t1.id, "accept")
+        respond_to_assignment(a2.id, t1.id, "accept")
+        respond_to_assignment(a3.id, t2.id, "accept")
+
+        # Segment cannot be paid before completion
+        with pytest.raises(ValueError, match="COMPLETED"):
+            payout_segment_in_tx(db.session.get(RouteSegment, seg1_id), t1.id)
+        db.session.rollback()
+        assert db.session.get(RouteSegment, seg1_id).payment_status == "UNPAID"
+
+        # 7. t1 completes Seg 1 -> only t1 gets 500.00 (t_rej gets 0), transport_status = PARTIAL
+        update_segment_milestone(seg1_id, t1.id, "SegmentCompleted", "Seg 1 done")
+        assert get_wallet_balance(t_rej.id) == Decimal("0.00")
+        assert get_wallet_balance(t1.id) == Decimal("500.00")
+        assert db.session.get(RouteSegment, seg1_id).payment_status == "PAID"
+        assert db.session.get(ShipmentEscrow, s_id).transport_status == "PARTIAL"
+
+        # Duplicate payout prevented
+        with pytest.raises(ValueError, match="already been paid"):
+            payout_segment_in_tx(db.session.get(RouteSegment, seg1_id), t1.id)
+        db.session.rollback()
+
+        # 8. t1 completes zero-fee Seg 2 -> no zero-value ledger txn created
+        txn_count_before = WalletTransaction.query.count()
+        update_segment_milestone(seg2_id, t1.id, "SegmentCompleted", "Zero-fee seg done")
+        assert WalletTransaction.query.count() == txn_count_before
+        assert db.session.get(RouteSegment, seg2_id).payment_status == "UNPAID"
+
+        # 9. Delivery blocked until all segments completed
+        with pytest.raises(ValueError, match="all route segments are completed"):
+            confirm_shipment_delivery(s_id, recv.id, "Too early")
+
+        # 10. t2 completes Seg 3 -> t2 gets 700.00, transport_status = SETTLED
+        update_segment_milestone(seg3_id, t2.id, "SegmentCompleted", "Seg 3 done")
+        assert get_wallet_balance(t2.id) == Decimal("700.00")
+        assert db.session.get(ShipmentEscrow, s_id).transport_status == "SETTLED"
+
+        # 11. Failed delivery transaction rolls back all financial & shipment changes
+        orig_commit = db.session.commit
+        def _boom():
+            raise RuntimeError("Simulated delivery commit crash")
+        db.session.commit = _boom
+        try:
+            with pytest.raises(RuntimeError, match="Simulated delivery commit crash"):
+                confirm_shipment_delivery(s_id, recv.id, "Should rollback")
+        finally:
+            db.session.commit = orig_commit
+
+        assert db.session.get(Shipment, s_id).status != "DELIVERED"
+        assert db.session.get(ShipmentEscrow, s_id).invoice_status == "LOCKED"
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+
+        # 12. Successful delivery releases 5000.00 invoice escrow to Sender
+        confirm_shipment_delivery(s_id, recv.id, "All good")
+        assert db.session.get(Shipment, s_id).status == "DELIVERED"
+        assert db.session.get(ShipmentEscrow, s_id).invoice_status == "RELEASED"
+        assert get_wallet_balance(sender.id) == Decimal("5800.00")
+
+        # 13. Duplicate delivery confirmation cannot release funds twice
+        with pytest.raises(ValueError, match="already been confirmed"):
+            confirm_shipment_delivery(s_id, recv.id, "Duplicate")
+        assert get_wallet_balance(sender.id) == Decimal("5800.00")
+
+        # 14. Delivery blocked when invoice escrow is not LOCKED (separate shipment)
+        ship2 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=recv.id,
+            source="Delhi",
+            destination="Kolkata",
+            items=[{"product_name": "Box", "quantity": 1}],
+            segments=[{"source_hub_id": hubs[1].id, "destination_hub_id": hubs[4].id}],
+        )
+        asg2 = assign_transporter_to_segment(ship2.id, sender.id, ship2.segments[0].id, t1.id)
+        respond_to_assignment(asg2.id, t1.id, "accept")
+        update_segment_milestone(ship2.segments[0].id, t1.id, "SegmentCompleted", "Done")
+        with pytest.raises(ValueError, match="must be LOCKED"):
+            confirm_shipment_delivery(ship2.id, recv.id, "Unfunded invoice")
 
 
 def test_phase4b1_sender_portal_and_auth(client):
@@ -1945,6 +2248,7 @@ def test_phase4b3_receiver_portal(client):
             segments=[{"source_hub_id": hubs[3].id, "destination_hub_id": hubs[4].id}],
             registry=None,
         )
+        sender_id, r1_id = sender.id, r1.id
         s1_id, s2_id = s1.id, s2.id
         s1_seg_id, tr_id = s1.segments[0].id, tr.id
         s1_track, s2_track = s1.tracking_number, s2.tracking_number
@@ -1989,9 +2293,14 @@ def test_phase4b3_receiver_portal(client):
     )
     assert b"after all route segments are completed" in early_conf.data
 
-    # Complete segment, then confirm delivery -> DELIVERED + DeliveryConfirmed
+    # Complete segment, then fund invoice escrow and confirm delivery -> DELIVERED + DeliveryConfirmed
     with app.app_context():
         update_segment_milestone(s1_seg_id, tr_id, "SegmentCompleted", "Arrived at Bengaluru", registry=app.shipment_chain)
+        from app.services.wallet_service import admin_credit_wallet, configure_shipment_payments, fund_invoice_escrow
+        adm = User.query.filter_by(role="admin").first()
+        admin_credit_wallet(adm.id, r1_id, "15000.00", "Receiver topup", f"p4b3-topup-{s1_id}")
+        configure_shipment_payments(s1_id, sender_id, "15000.00", {s1_seg_id: "0.00"})
+        fund_invoice_escrow(s1_id, r1_id)
 
     ok_conf = c.post(
         f"/receiver/shipments/{s1_id}/confirm",
@@ -2178,13 +2487,21 @@ def test_phase4c_e2e_multi_segment_lifecycle(client):
     assert c.get(f"/receiver/shipments/{ship_id}").status_code == 403
     _logout(c)
 
-    # G. t2 completes Seg 2 -> Receiver confirms delivery -> DELIVERED + full hash chain intact
+    # G. t2 completes Seg 2 -> Receiver funds invoice & confirms delivery -> DELIVERED + full hash chain intact
     t2_tok2 = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": t2_tok2, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
     t2_det_tok2 = _csrf(c, f"/transporter/assignments/{a2_id}")
     for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
         c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t2_det_tok2, "assignment_id": str(a2_id), "event_type": ev_name}, follow_redirects=True)
     _logout(c)
+
+    with app.app_context():
+        from app.services.wallet_service import admin_credit_wallet, configure_shipment_payments, fund_invoice_escrow
+        adm = User.query.filter_by(role="admin").first()
+        ship_obj = db.session.get(Shipment, ship_id)
+        admin_credit_wallet(adm.id, recv_id, "24000.00", "E2E receiver topup", f"p4c-topup-{ship_id}")
+        configure_shipment_payments(ship_id, ship_obj.sender_id, "24000.00", {seg1_id: "0.00", seg2_id: "0.00"})
+        fund_invoice_escrow(ship_id, recv_id)
 
     r_tok2 = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": r_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
@@ -2209,6 +2526,295 @@ def test_phase4c_e2e_multi_segment_lifecycle(client):
             assert evs[i].blockchain_tx_hash is None
         ver = verify_shipment_history(ship, registry=None)
         assert all(v["checks"]["db_hash_matches"] and v["checks"]["sequence_continuous"] and v["checks"]["previous_hash_continuous"] for v in ver.values())
+
+
+def test_phase5b1_wallet_and_admin_funding(client):
+    from decimal import Decimal
+    from sqlalchemy.exc import IntegrityError
+    from app.extensions import db
+    from app.models import User, Wallet, WalletTransaction
+    from app.services.wallet_service import (
+        admin_credit_wallet,
+        get_or_create_wallet,
+        get_wallet_balance,
+        list_wallet_transactions,
+    )
+
+    c, app = client
+    with app.app_context():
+        admin_u = User.query.filter_by(role="admin").first()
+        sender_u = User.query.filter_by(username="demo_sender").first()
+        recv_u = User.query.filter_by(username="demo_receiver").first()
+
+        # 1. Wallet creation & default 0.00 balance
+        w = get_or_create_wallet(sender_u.id)
+        assert w.balance == Decimal("0.00")
+        assert w.currency == "SIM_INR"
+        assert get_wallet_balance(sender_u.id) == Decimal("0.00")
+
+        # 2. One-wallet-per-user constraint
+        db.session.add(Wallet(user_id=sender_u.id, balance=Decimal("10.00")))
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 3. Negative balance blocked by DB CHECK constraint
+        w = get_or_create_wallet(sender_u.id)
+        w.balance = Decimal("-1.00")
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 4. Admin credit success + transaction record
+        txn = admin_credit_wallet(
+            admin_id=admin_u.id,
+            user_id=sender_u.id,
+            amount="1500.50",
+            description="Initial demo credit",
+            idempotency_key="p5b1-credit-1",
+        )
+        assert txn.txn_type == "ADMIN_CREDIT"
+        assert txn.amount == Decimal("1500.50")
+        assert txn.balance_after == Decimal("1500.50")
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+        assert len(list_wallet_transactions(sender_u.id)) == 1
+
+        # 5. Duplicate idempotency key prevented
+        with pytest.raises(ValueError, match="Duplicate idempotency key"):
+            admin_credit_wallet(
+                admin_id=admin_u.id,
+                user_id=sender_u.id,
+                amount="500.00",
+                description="Retry",
+                idempotency_key="p5b1-credit-1",
+            )
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+
+        # 6. Negative, zero, and invalid decimal inputs rejected
+        for bad_amt in ("0", "0.00", "-100", "abc", 12.34, "NaN", ""):
+            with pytest.raises(ValueError):
+                admin_credit_wallet(admin_u.id, sender_u.id, bad_amt, "Bad", f"bad-{bad_amt}")
+
+        # 7. Non-admin cannot credit wallets (service layer)
+        with pytest.raises(PermissionError):
+            admin_credit_wallet(recv_u.id, sender_u.id, "100.00", "Hack", "non-admin-1")
+
+        # 8. Rollback when ledger insertion fails (balance must remain unchanged)
+        orig_commit = db.session.commit
+        def _fail_commit():
+            raise RuntimeError("Simulated DB commit failure")
+        db.session.commit = _fail_commit
+        try:
+            with pytest.raises(RuntimeError, match="Simulated DB commit failure"):
+                admin_credit_wallet(admin_u.id, sender_u.id, "250.00", "Should rollback", "rollback-1")
+        finally:
+            db.session.commit = orig_commit
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+        assert WalletTransaction.query.filter_by(idempotency_key="rollback-1").first() is None
+
+        sender_id = sender_u.id
+
+    # 9. Unauthorized wallet access & non-admin POST blocked via web routes
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    assert c.get("/admin/wallets").status_code == 302
+    w_tok = _csrf(c, "/sender/dashboard")
+    unauth_post = c.post(f"/admin/wallets/{sender_id}/credit", data={"csrf_token": w_tok, "amount": "500", "description": "Self credit"}, follow_redirects=False)
+    assert unauth_post.status_code == 302
+    _logout(c)
+
+    # 10. Admin web UI (/admin/wallets + POST credit)
+    a_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": a_tok, "identifier": "admin", "password": "Admin@12345"}, follow_redirects=True)
+    page = c.get("/admin/wallets")
+    assert page.status_code == 200
+    assert b"SIMULATED PAYMENT" in page.data
+    adm_tok = _csrf(c, "/admin/wallets")
+    cr_res = c.post(
+        f"/admin/wallets/{sender_id}/credit",
+        data={"csrf_token": adm_tok, "amount": "250.00", "description": "Admin UI topup"},
+        follow_redirects=True,
+    )
+    assert cr_res.status_code == 200
+    assert b"Credited 250.00 SIM_INR" in cr_res.data
+    with app.app_context():
+        assert get_wallet_balance(sender_id) == Decimal("1750.50")
+
+
+def test_phase5b2_simulated_payment_workflow(client):
+    from decimal import Decimal
+    from app.extensions import db
+    from app.models import Hub, RouteSegment, Shipment, ShipmentEscrow, User, WalletTransaction
+    from app.services import auth_service
+    from app.services.shipment_service import (
+        assign_transporter_to_segment,
+        confirm_shipment_delivery,
+        create_sender_shipment,
+        respond_to_assignment,
+        update_segment_milestone,
+    )
+    from app.services.wallet_service import (
+        admin_credit_wallet,
+        configure_shipment_payments,
+        fund_invoice_escrow,
+        fund_transport_escrow,
+        get_wallet_balance,
+        payout_segment_in_tx,
+    )
+
+    c, app = client
+    with app.app_context():
+        adm = User.query.filter_by(role="admin").first()
+        sender = User.query.filter_by(username="demo_sender").first()
+        other_sender = auth_service.create_user("p5b2_other_s", "p5b2_os@example.com", "Pass12345", role="sender")
+        recv = User.query.filter_by(role="receiver").first()
+        t_rej = auth_service.create_user("p5b2_trej", "p5b2_tr@example.com", "Pass12345", role="transporter")
+        t1 = auth_service.create_user("p5b2_t1", "p5b2_t1@example.com", "Pass12345", role="transporter")
+        t2 = auth_service.create_user("p5b2_t2", "p5b2_t2@example.com", "Pass12345", role="transporter")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+
+        # Create 3-segment shipment (Seg1=500, Seg2=0 zero-fee, Seg3=700)
+        ship = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=recv.id,
+            source="Mumbai",
+            destination="Chennai",
+            items=[{"product_name": "Turbine", "quantity": 1, "declared_value": 10000}],
+            segments=[
+                {"source_hub_id": hubs[0].id, "destination_hub_id": hubs[1].id},
+                {"source_hub_id": hubs[1].id, "destination_hub_id": hubs[2].id},
+                {"source_hub_id": hubs[2].id, "destination_hub_id": hubs[3].id},
+            ],
+        )
+        s_id = ship.id
+        seg1_id, seg2_id, seg3_id = [s.id for s in ship.segments]
+
+        # 1. Another sender cannot configure payments (PermissionError)
+        with pytest.raises(PermissionError):
+            configure_shipment_payments(s_id, other_sender.id, "5000.00", {seg1_id: "500.00", seg2_id: "0.00", seg3_id: "700.00"})
+
+        # 2. Sender configures invoice (5000) and segment fees (500 + 0 + 700 = 1200)
+        esc = configure_shipment_payments(s_id, sender.id, "5000.00", {seg1_id: "500.00", seg2_id: "0.00", seg3_id: "700.00"})
+        assert esc.invoice_amount == Decimal("5000.00")
+        assert esc.transport_amount == Decimal("1200.00")
+
+        # 3. Insufficient Sender balance rejected
+        with pytest.raises(ValueError, match="Insufficient wallet balance"):
+            fund_transport_escrow(s_id, sender.id)
+
+        # Fund Sender & Receiver wallets via Admin
+        admin_credit_wallet(adm.id, sender.id, "2000.00", "Sender transport fund", "p5b2-adm-s")
+        admin_credit_wallet(adm.id, recv.id, "3000.00", "Partial receiver fund", "p5b2-adm-r1")
+
+        # 4. Sender funds transport escrow; duplicate funding prevented / idempotent
+        esc = fund_transport_escrow(s_id, sender.id)
+        assert esc.transport_status == "LOCKED"
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+        # Idempotent replay does not double-debit
+        fund_transport_escrow(s_id, sender.id, idempotency_key=f"transport-lock-{s_id}")
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+        # Different key when already LOCKED is rejected
+        with pytest.raises(ValueError, match="already funded"):
+            fund_transport_escrow(s_id, sender.id, idempotency_key="transport-lock-retry-2")
+
+        # Cannot modify segment fees after transport escrow is LOCKED
+        with pytest.raises(ValueError, match="Cannot modify segment transport fees"):
+            configure_shipment_payments(s_id, sender.id, "5000.00", {seg1_id: "600.00", seg2_id: "0.00", seg3_id: "700.00"})
+
+        # 5. Insufficient Receiver balance rejected
+        with pytest.raises(ValueError, match="Insufficient wallet balance"):
+            fund_invoice_escrow(s_id, recv.id)
+
+        admin_credit_wallet(adm.id, recv.id, "3000.00", "Remaining receiver fund", "p5b2-adm-r2")
+        esc = fund_invoice_escrow(s_id, recv.id)
+        assert esc.invoice_status == "LOCKED"
+        assert get_wallet_balance(recv.id) == Decimal("1000.00")
+        with pytest.raises(ValueError, match="already funded"):
+            fund_invoice_escrow(s_id, recv.id, idempotency_key="invoice-lock-retry-2")
+
+        # 6. Assign t_rej to Seg 1 -> reject -> reassign to t1; assign t1 to Seg 2; t2 to Seg 3
+        a_rej = assign_transporter_to_segment(s_id, sender.id, seg1_id, t_rej.id)
+        respond_to_assignment(a_rej.id, t_rej.id, "reject", "Unavailable")
+        a1 = assign_transporter_to_segment(s_id, sender.id, seg1_id, t1.id)
+        a2 = assign_transporter_to_segment(s_id, sender.id, seg2_id, t1.id)
+        a3 = assign_transporter_to_segment(s_id, sender.id, seg3_id, t2.id)
+        respond_to_assignment(a1.id, t1.id, "accept")
+        respond_to_assignment(a2.id, t1.id, "accept")
+        respond_to_assignment(a3.id, t2.id, "accept")
+
+        # Segment cannot be paid before completion
+        with pytest.raises(ValueError, match="COMPLETED"):
+            payout_segment_in_tx(db.session.get(RouteSegment, seg1_id), t1.id)
+        db.session.rollback()
+        assert db.session.get(RouteSegment, seg1_id).payment_status == "UNPAID"
+
+        # 7. t1 completes Seg 1 -> only t1 gets 500.00 (t_rej gets 0), transport_status = PARTIAL
+        update_segment_milestone(seg1_id, t1.id, "SegmentCompleted", "Seg 1 done")
+        assert get_wallet_balance(t_rej.id) == Decimal("0.00")
+        assert get_wallet_balance(t1.id) == Decimal("500.00")
+        assert db.session.get(RouteSegment, seg1_id).payment_status == "PAID"
+        assert db.session.get(ShipmentEscrow, s_id).transport_status == "PARTIAL"
+
+        # Duplicate payout prevented
+        with pytest.raises(ValueError, match="already been paid"):
+            payout_segment_in_tx(db.session.get(RouteSegment, seg1_id), t1.id)
+        db.session.rollback()
+
+        # 8. t1 completes zero-fee Seg 2 -> no zero-value ledger txn created
+        txn_count_before = WalletTransaction.query.count()
+        update_segment_milestone(seg2_id, t1.id, "SegmentCompleted", "Zero-fee seg done")
+        assert WalletTransaction.query.count() == txn_count_before
+        assert db.session.get(RouteSegment, seg2_id).payment_status == "UNPAID"
+
+        # 9. Delivery blocked until all segments completed
+        with pytest.raises(ValueError, match="all route segments are completed"):
+            confirm_shipment_delivery(s_id, recv.id, "Too early")
+
+        # 10. t2 completes Seg 3 -> t2 gets 700.00, transport_status = SETTLED
+        update_segment_milestone(seg3_id, t2.id, "SegmentCompleted", "Seg 3 done")
+        assert get_wallet_balance(t2.id) == Decimal("700.00")
+        assert db.session.get(ShipmentEscrow, s_id).transport_status == "SETTLED"
+
+        # 11. Failed delivery transaction rolls back all financial & shipment changes
+        orig_commit = db.session.commit
+        def _boom():
+            raise RuntimeError("Simulated delivery commit crash")
+        db.session.commit = _boom
+        try:
+            with pytest.raises(RuntimeError, match="Simulated delivery commit crash"):
+                confirm_shipment_delivery(s_id, recv.id, "Should rollback")
+        finally:
+            db.session.commit = orig_commit
+
+        assert db.session.get(Shipment, s_id).status != "DELIVERED"
+        assert db.session.get(ShipmentEscrow, s_id).invoice_status == "LOCKED"
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+
+        # 12. Successful delivery releases 5000.00 invoice escrow to Sender
+        confirm_shipment_delivery(s_id, recv.id, "All good")
+        assert db.session.get(Shipment, s_id).status == "DELIVERED"
+        assert db.session.get(ShipmentEscrow, s_id).invoice_status == "RELEASED"
+        assert get_wallet_balance(sender.id) == Decimal("5800.00")
+
+        # 13. Duplicate delivery confirmation cannot release funds twice
+        with pytest.raises(ValueError, match="already been confirmed"):
+            confirm_shipment_delivery(s_id, recv.id, "Duplicate")
+        assert get_wallet_balance(sender.id) == Decimal("5800.00")
+
+        # 14. Delivery blocked when invoice escrow is not LOCKED (separate shipment)
+        ship2 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=recv.id,
+            source="Delhi",
+            destination="Kolkata",
+            items=[{"product_name": "Box", "quantity": 1}],
+            segments=[{"source_hub_id": hubs[1].id, "destination_hub_id": hubs[4].id}],
+        )
+        asg2 = assign_transporter_to_segment(ship2.id, sender.id, ship2.segments[0].id, t1.id)
+        respond_to_assignment(asg2.id, t1.id, "accept")
+        update_segment_milestone(ship2.segments[0].id, t1.id, "SegmentCompleted", "Done")
+        with pytest.raises(ValueError, match="must be LOCKED"):
+            confirm_shipment_delivery(ship2.id, recv.id, "Unfunded invoice")
 
 
 def test_phase4b1_sender_portal_and_auth(client):
@@ -2601,6 +3207,7 @@ def test_phase4b3_receiver_portal(client):
             segments=[{"source_hub_id": hubs[3].id, "destination_hub_id": hubs[4].id}],
             registry=None,
         )
+        sender_id, r1_id = sender.id, r1.id
         s1_id, s2_id = s1.id, s2.id
         s1_seg_id, tr_id = s1.segments[0].id, tr.id
         s1_track, s2_track = s1.tracking_number, s2.tracking_number
@@ -2645,9 +3252,14 @@ def test_phase4b3_receiver_portal(client):
     )
     assert b"after all route segments are completed" in early_conf.data
 
-    # Complete segment, then confirm delivery -> DELIVERED + DeliveryConfirmed
+    # Complete segment, then fund invoice escrow and confirm delivery -> DELIVERED + DeliveryConfirmed
     with app.app_context():
         update_segment_milestone(s1_seg_id, tr_id, "SegmentCompleted", "Arrived at Bengaluru", registry=app.shipment_chain)
+        from app.services.wallet_service import admin_credit_wallet, configure_shipment_payments, fund_invoice_escrow
+        adm = User.query.filter_by(role="admin").first()
+        admin_credit_wallet(adm.id, r1_id, "15000.00", "Receiver topup", f"p4b3-topup-{s1_id}")
+        configure_shipment_payments(s1_id, sender_id, "15000.00", {s1_seg_id: "0.00"})
+        fund_invoice_escrow(s1_id, r1_id)
 
     ok_conf = c.post(
         f"/receiver/shipments/{s1_id}/confirm",
@@ -2834,13 +3446,21 @@ def test_phase4c_e2e_multi_segment_lifecycle(client):
     assert c.get(f"/receiver/shipments/{ship_id}").status_code == 403
     _logout(c)
 
-    # G. t2 completes Seg 2 -> Receiver confirms delivery -> DELIVERED + full hash chain intact
+    # G. t2 completes Seg 2 -> Receiver funds invoice & confirms delivery -> DELIVERED + full hash chain intact
     t2_tok2 = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": t2_tok2, "identifier": "e2e_t2", "password": "TransPass123"}, follow_redirects=True)
     t2_det_tok2 = _csrf(c, f"/transporter/assignments/{a2_id}")
     for ev_name in ("PickupConfirmed", "InTransit", "ArrivedAtHub", "SegmentCompleted"):
         c.post(f"/transporter/segments/{seg2_id}/event", data={"csrf_token": t2_det_tok2, "assignment_id": str(a2_id), "event_type": ev_name}, follow_redirects=True)
     _logout(c)
+
+    with app.app_context():
+        from app.services.wallet_service import admin_credit_wallet, configure_shipment_payments, fund_invoice_escrow
+        adm = User.query.filter_by(role="admin").first()
+        ship_obj = db.session.get(Shipment, ship_id)
+        admin_credit_wallet(adm.id, recv_id, "24000.00", "E2E receiver topup", f"p4c-topup-{ship_id}")
+        configure_shipment_payments(ship_id, ship_obj.sender_id, "24000.00", {seg1_id: "0.00", seg2_id: "0.00"})
+        fund_invoice_escrow(ship_id, recv_id)
 
     r_tok2 = _csrf(c, "/login")
     c.post("/login", data={"csrf_token": r_tok2, "identifier": "receiver@academicsuccess.com", "password": "Receiver@12345"}, follow_redirects=True)
@@ -2865,3 +3485,292 @@ def test_phase4c_e2e_multi_segment_lifecycle(client):
             assert evs[i].blockchain_tx_hash is None
         ver = verify_shipment_history(ship, registry=None)
         assert all(v["checks"]["db_hash_matches"] and v["checks"]["sequence_continuous"] and v["checks"]["previous_hash_continuous"] for v in ver.values())
+
+
+def test_phase5b1_wallet_and_admin_funding(client):
+    from decimal import Decimal
+    from sqlalchemy.exc import IntegrityError
+    from app.extensions import db
+    from app.models import User, Wallet, WalletTransaction
+    from app.services.wallet_service import (
+        admin_credit_wallet,
+        get_or_create_wallet,
+        get_wallet_balance,
+        list_wallet_transactions,
+    )
+
+    c, app = client
+    with app.app_context():
+        admin_u = User.query.filter_by(role="admin").first()
+        sender_u = User.query.filter_by(username="demo_sender").first()
+        recv_u = User.query.filter_by(username="demo_receiver").first()
+
+        # 1. Wallet creation & default 0.00 balance
+        w = get_or_create_wallet(sender_u.id)
+        assert w.balance == Decimal("0.00")
+        assert w.currency == "SIM_INR"
+        assert get_wallet_balance(sender_u.id) == Decimal("0.00")
+
+        # 2. One-wallet-per-user constraint
+        db.session.add(Wallet(user_id=sender_u.id, balance=Decimal("10.00")))
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 3. Negative balance blocked by DB CHECK constraint
+        w = get_or_create_wallet(sender_u.id)
+        w.balance = Decimal("-1.00")
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+
+        # 4. Admin credit success + transaction record
+        txn = admin_credit_wallet(
+            admin_id=admin_u.id,
+            user_id=sender_u.id,
+            amount="1500.50",
+            description="Initial demo credit",
+            idempotency_key="p5b1-credit-1",
+        )
+        assert txn.txn_type == "ADMIN_CREDIT"
+        assert txn.amount == Decimal("1500.50")
+        assert txn.balance_after == Decimal("1500.50")
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+        assert len(list_wallet_transactions(sender_u.id)) == 1
+
+        # 5. Duplicate idempotency key prevented
+        with pytest.raises(ValueError, match="Duplicate idempotency key"):
+            admin_credit_wallet(
+                admin_id=admin_u.id,
+                user_id=sender_u.id,
+                amount="500.00",
+                description="Retry",
+                idempotency_key="p5b1-credit-1",
+            )
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+
+        # 6. Negative, zero, and invalid decimal inputs rejected
+        for bad_amt in ("0", "0.00", "-100", "abc", 12.34, "NaN", ""):
+            with pytest.raises(ValueError):
+                admin_credit_wallet(admin_u.id, sender_u.id, bad_amt, "Bad", f"bad-{bad_amt}")
+
+        # 7. Non-admin cannot credit wallets (service layer)
+        with pytest.raises(PermissionError):
+            admin_credit_wallet(recv_u.id, sender_u.id, "100.00", "Hack", "non-admin-1")
+
+        # 8. Rollback when ledger insertion fails (balance must remain unchanged)
+        orig_commit = db.session.commit
+        def _fail_commit():
+            raise RuntimeError("Simulated DB commit failure")
+        db.session.commit = _fail_commit
+        try:
+            with pytest.raises(RuntimeError, match="Simulated DB commit failure"):
+                admin_credit_wallet(admin_u.id, sender_u.id, "250.00", "Should rollback", "rollback-1")
+        finally:
+            db.session.commit = orig_commit
+        assert get_wallet_balance(sender_u.id) == Decimal("1500.50")
+        assert WalletTransaction.query.filter_by(idempotency_key="rollback-1").first() is None
+
+        sender_id = sender_u.id
+
+    # 9. Unauthorized wallet access & non-admin POST blocked via web routes
+    s_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": s_tok, "identifier": "sender@academicsuccess.com", "password": "Sender@12345"}, follow_redirects=True)
+    assert c.get("/admin/wallets").status_code == 302
+    w_tok = _csrf(c, "/sender/dashboard")
+    unauth_post = c.post(f"/admin/wallets/{sender_id}/credit", data={"csrf_token": w_tok, "amount": "500", "description": "Self credit"}, follow_redirects=False)
+    assert unauth_post.status_code == 302
+    _logout(c)
+
+    # 10. Admin web UI (/admin/wallets + POST credit)
+    a_tok = _csrf(c, "/login")
+    c.post("/login", data={"csrf_token": a_tok, "identifier": "admin", "password": "Admin@12345"}, follow_redirects=True)
+    page = c.get("/admin/wallets")
+    assert page.status_code == 200
+    assert b"SIMULATED PAYMENT" in page.data
+    adm_tok = _csrf(c, "/admin/wallets")
+    cr_res = c.post(
+        f"/admin/wallets/{sender_id}/credit",
+        data={"csrf_token": adm_tok, "amount": "250.00", "description": "Admin UI topup"},
+        follow_redirects=True,
+    )
+    assert cr_res.status_code == 200
+    assert b"Credited 250.00 SIM_INR" in cr_res.data
+    with app.app_context():
+        assert get_wallet_balance(sender_id) == Decimal("1750.50")
+
+
+def test_phase5b2_simulated_payment_workflow(client):
+    from decimal import Decimal
+    from app.extensions import db
+    from app.models import Hub, RouteSegment, Shipment, ShipmentEscrow, User, WalletTransaction
+    from app.services import auth_service
+    from app.services.shipment_service import (
+        assign_transporter_to_segment,
+        confirm_shipment_delivery,
+        create_sender_shipment,
+        respond_to_assignment,
+        update_segment_milestone,
+    )
+    from app.services.wallet_service import (
+        admin_credit_wallet,
+        configure_shipment_payments,
+        fund_invoice_escrow,
+        fund_transport_escrow,
+        get_wallet_balance,
+        payout_segment_in_tx,
+    )
+
+    c, app = client
+    with app.app_context():
+        adm = User.query.filter_by(role="admin").first()
+        sender = User.query.filter_by(username="demo_sender").first()
+        other_sender = auth_service.create_user("p5b2_other_s", "p5b2_os@example.com", "Pass12345", role="sender")
+        recv = User.query.filter_by(role="receiver").first()
+        t_rej = auth_service.create_user("p5b2_trej", "p5b2_tr@example.com", "Pass12345", role="transporter")
+        t1 = auth_service.create_user("p5b2_t1", "p5b2_t1@example.com", "Pass12345", role="transporter")
+        t2 = auth_service.create_user("p5b2_t2", "p5b2_t2@example.com", "Pass12345", role="transporter")
+        hubs = Hub.query.order_by(Hub.id.asc()).all()
+
+        # Create 3-segment shipment (Seg1=500, Seg2=0 zero-fee, Seg3=700)
+        ship = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=recv.id,
+            source="Mumbai",
+            destination="Chennai",
+            items=[{"product_name": "Turbine", "quantity": 1, "declared_value": 10000}],
+            segments=[
+                {"source_hub_id": hubs[0].id, "destination_hub_id": hubs[1].id},
+                {"source_hub_id": hubs[1].id, "destination_hub_id": hubs[2].id},
+                {"source_hub_id": hubs[2].id, "destination_hub_id": hubs[3].id},
+            ],
+        )
+        s_id = ship.id
+        seg1_id, seg2_id, seg3_id = [s.id for s in ship.segments]
+
+        # 1. Another sender cannot configure payments (PermissionError)
+        with pytest.raises(PermissionError):
+            configure_shipment_payments(s_id, other_sender.id, "5000.00", {seg1_id: "500.00", seg2_id: "0.00", seg3_id: "700.00"})
+
+        # 2. Sender configures invoice (5000) and segment fees (500 + 0 + 700 = 1200)
+        esc = configure_shipment_payments(s_id, sender.id, "5000.00", {seg1_id: "500.00", seg2_id: "0.00", seg3_id: "700.00"})
+        assert esc.invoice_amount == Decimal("5000.00")
+        assert esc.transport_amount == Decimal("1200.00")
+
+        # 3. Insufficient Sender balance rejected
+        with pytest.raises(ValueError, match="Insufficient wallet balance"):
+            fund_transport_escrow(s_id, sender.id)
+
+        # Fund Sender & Receiver wallets via Admin
+        admin_credit_wallet(adm.id, sender.id, "2000.00", "Sender transport fund", "p5b2-adm-s")
+        admin_credit_wallet(adm.id, recv.id, "3000.00", "Partial receiver fund", "p5b2-adm-r1")
+
+        # 4. Sender funds transport escrow; duplicate funding prevented / idempotent
+        esc = fund_transport_escrow(s_id, sender.id)
+        assert esc.transport_status == "LOCKED"
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+        # Idempotent replay does not double-debit
+        fund_transport_escrow(s_id, sender.id, idempotency_key=f"transport-lock-{s_id}")
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+        # Different key when already LOCKED is rejected
+        with pytest.raises(ValueError, match="already funded"):
+            fund_transport_escrow(s_id, sender.id, idempotency_key="transport-lock-retry-2")
+
+        # Cannot modify segment fees after transport escrow is LOCKED
+        with pytest.raises(ValueError, match="Cannot modify segment transport fees"):
+            configure_shipment_payments(s_id, sender.id, "5000.00", {seg1_id: "600.00", seg2_id: "0.00", seg3_id: "700.00"})
+
+        # 5. Insufficient Receiver balance rejected
+        with pytest.raises(ValueError, match="Insufficient wallet balance"):
+            fund_invoice_escrow(s_id, recv.id)
+
+        admin_credit_wallet(adm.id, recv.id, "3000.00", "Remaining receiver fund", "p5b2-adm-r2")
+        esc = fund_invoice_escrow(s_id, recv.id)
+        assert esc.invoice_status == "LOCKED"
+        assert get_wallet_balance(recv.id) == Decimal("1000.00")
+        with pytest.raises(ValueError, match="already funded"):
+            fund_invoice_escrow(s_id, recv.id, idempotency_key="invoice-lock-retry-2")
+
+        # 6. Assign t_rej to Seg 1 -> reject -> reassign to t1; assign t1 to Seg 2; t2 to Seg 3
+        a_rej = assign_transporter_to_segment(s_id, sender.id, seg1_id, t_rej.id)
+        respond_to_assignment(a_rej.id, t_rej.id, "reject", "Unavailable")
+        a1 = assign_transporter_to_segment(s_id, sender.id, seg1_id, t1.id)
+        a2 = assign_transporter_to_segment(s_id, sender.id, seg2_id, t1.id)
+        a3 = assign_transporter_to_segment(s_id, sender.id, seg3_id, t2.id)
+        respond_to_assignment(a1.id, t1.id, "accept")
+        respond_to_assignment(a2.id, t1.id, "accept")
+        respond_to_assignment(a3.id, t2.id, "accept")
+
+        # Segment cannot be paid before completion
+        with pytest.raises(ValueError, match="COMPLETED"):
+            payout_segment_in_tx(db.session.get(RouteSegment, seg1_id), t1.id)
+        db.session.rollback()
+        assert db.session.get(RouteSegment, seg1_id).payment_status == "UNPAID"
+
+        # 7. t1 completes Seg 1 -> only t1 gets 500.00 (t_rej gets 0), transport_status = PARTIAL
+        update_segment_milestone(seg1_id, t1.id, "SegmentCompleted", "Seg 1 done")
+        assert get_wallet_balance(t_rej.id) == Decimal("0.00")
+        assert get_wallet_balance(t1.id) == Decimal("500.00")
+        assert db.session.get(RouteSegment, seg1_id).payment_status == "PAID"
+        assert db.session.get(ShipmentEscrow, s_id).transport_status == "PARTIAL"
+
+        # Duplicate payout prevented
+        with pytest.raises(ValueError, match="already been paid"):
+            payout_segment_in_tx(db.session.get(RouteSegment, seg1_id), t1.id)
+        db.session.rollback()
+
+        # 8. t1 completes zero-fee Seg 2 -> no zero-value ledger txn created
+        txn_count_before = WalletTransaction.query.count()
+        update_segment_milestone(seg2_id, t1.id, "SegmentCompleted", "Zero-fee seg done")
+        assert WalletTransaction.query.count() == txn_count_before
+        assert db.session.get(RouteSegment, seg2_id).payment_status == "UNPAID"
+
+        # 9. Delivery blocked until all segments completed
+        with pytest.raises(ValueError, match="all route segments are completed"):
+            confirm_shipment_delivery(s_id, recv.id, "Too early")
+
+        # 10. t2 completes Seg 3 -> t2 gets 700.00, transport_status = SETTLED
+        update_segment_milestone(seg3_id, t2.id, "SegmentCompleted", "Seg 3 done")
+        assert get_wallet_balance(t2.id) == Decimal("700.00")
+        assert db.session.get(ShipmentEscrow, s_id).transport_status == "SETTLED"
+
+        # 11. Failed delivery transaction rolls back all financial & shipment changes
+        orig_commit = db.session.commit
+        def _boom():
+            raise RuntimeError("Simulated delivery commit crash")
+        db.session.commit = _boom
+        try:
+            with pytest.raises(RuntimeError, match="Simulated delivery commit crash"):
+                confirm_shipment_delivery(s_id, recv.id, "Should rollback")
+        finally:
+            db.session.commit = orig_commit
+
+        assert db.session.get(Shipment, s_id).status != "DELIVERED"
+        assert db.session.get(ShipmentEscrow, s_id).invoice_status == "LOCKED"
+        assert get_wallet_balance(sender.id) == Decimal("800.00")
+
+        # 12. Successful delivery releases 5000.00 invoice escrow to Sender
+        confirm_shipment_delivery(s_id, recv.id, "All good")
+        assert db.session.get(Shipment, s_id).status == "DELIVERED"
+        assert db.session.get(ShipmentEscrow, s_id).invoice_status == "RELEASED"
+        assert get_wallet_balance(sender.id) == Decimal("5800.00")
+
+        # 13. Duplicate delivery confirmation cannot release funds twice
+        with pytest.raises(ValueError, match="already been confirmed"):
+            confirm_shipment_delivery(s_id, recv.id, "Duplicate")
+        assert get_wallet_balance(sender.id) == Decimal("5800.00")
+
+        # 14. Delivery blocked when invoice escrow is not LOCKED (separate shipment)
+        ship2 = create_sender_shipment(
+            sender_id=sender.id,
+            receiver_id=recv.id,
+            source="Delhi",
+            destination="Kolkata",
+            items=[{"product_name": "Box", "quantity": 1}],
+            segments=[{"source_hub_id": hubs[1].id, "destination_hub_id": hubs[4].id}],
+        )
+        asg2 = assign_transporter_to_segment(ship2.id, sender.id, ship2.segments[0].id, t1.id)
+        respond_to_assignment(asg2.id, t1.id, "accept")
+        update_segment_milestone(ship2.segments[0].id, t1.id, "SegmentCompleted", "Done")
+        with pytest.raises(ValueError, match="must be LOCKED"):
+            confirm_shipment_delivery(ship2.id, recv.id, "Unfunded invoice")

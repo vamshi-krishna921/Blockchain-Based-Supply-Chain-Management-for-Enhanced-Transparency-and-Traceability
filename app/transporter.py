@@ -1,3 +1,4 @@
+from decimal import Decimal
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
 
 from .services.shipment_service import (
@@ -7,6 +8,7 @@ from .services.shipment_service import (
     respond_to_assignment,
     update_segment_milestone,
 )
+from .services.wallet_service import get_or_create_wallet, list_wallet_transactions
 from .utils.decorators import web_login_required
 
 transporter_bp = Blueprint("transporter", __name__, url_prefix="/transporter")
@@ -24,12 +26,21 @@ def dashboard():
     completed_count = sum(
         1 for a in assignments if a.assignment_status == "ACCEPTED" and a.route_segment.status == "COMPLETED"
     )
+    wallet = get_or_create_wallet(uid)
+    wallet_txns = list_wallet_transactions(uid, limit=20)
+    total_earnings = sum(
+        (Decimal(t.amount) for t in wallet_txns if t.txn_type == "SEGMENT_PAYOUT"),
+        Decimal("0.00"),
+    )
     return render_template(
         "transporter/dashboard.html",
         assignments=assignments,
         pending_count=pending_count,
         accepted_count=accepted_count,
         completed_count=completed_count,
+        wallet=wallet,
+        wallet_txns=wallet_txns,
+        total_earnings=total_earnings,
     )
 
 

@@ -36,6 +36,7 @@
         <a class="nav-link {% if request.endpoint == 'web.admin_results' %}active{% endif %}" href="{{ url_for('web.admin_results') }}"><i class="bi bi-clipboard-data"></i> Results &amp; Evaluation</a>
         <a class="nav-link {% if request.endpoint == 'web.admin_graphs' %}active{% endif %}" href="{{ url_for('web.admin_graphs') }}"><i class="bi bi-bar-chart-line"></i> Graphical Analysis</a>
         <a class="nav-link {% if request.endpoint == 'web.admin_supplychain' %}active{% endif %}" href="{{ url_for('web.admin_supplychain') }}"><i class="bi bi-link-45deg"></i> Supply Chain Ledger</a>
+        <a class="nav-link {% if request.endpoint == 'web.admin_wallets' %}active{% endif %}" href="{{ url_for('web.admin_wallets') }}"><i class="bi bi-wallet2"></i> Simulated Wallets</a>
         <a class="nav-link {% if request.endpoint == 'web.admin_users' %}active{% endif %}" href="{{ url_for('web.admin_users') }}"><i class="bi bi-people"></i> User Management</a>
         <a class="nav-link {% if request.endpoint == 'web.admin_monitoring' %}active{% endif %}" href="{{ url_for('web.admin_monitoring') }}"><i class="bi bi-activity"></i> Monitoring &amp; Audit Logs</a>
         <a class="nav-link {% if request.endpoint == 'web.admin_settings' %}active{% endif %}" href="{{ url_for('web.admin_settings') }}"><i class="bi bi-gear"></i> Settings &amp; Profile</a>

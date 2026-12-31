@@ -8,6 +8,13 @@ from .services.shipment_service import (
     create_sender_shipment,
     get_sender_shipment,
 )
+from .services.wallet_service import (
+    configure_shipment_payments,
+    fund_transport_escrow,
+    get_or_create_shipment_escrow,
+    get_or_create_wallet,
+    list_wallet_transactions,
+)
 from .utils.decorators import web_login_required
 
 sender_bp = Blueprint("sender", __name__, url_prefix="/sender")
@@ -19,11 +26,15 @@ def dashboard():
     uid = session["user_id"]
     shipments = Shipment.query.filter_by(sender_id=uid).order_by(Shipment.created_at.desc()).all()
     status_counts = dict(Counter(s.status for s in shipments))
+    wallet = get_or_create_wallet(uid)
+    wallet_txns = list_wallet_transactions(uid, limit=15)
     return render_template(
         "sender/dashboard.html",
         shipments=shipments,
         total_shipments=len(shipments),
         status_counts=status_counts,
+        wallet=wallet,
+        wallet_txns=wallet_txns,
     )
 
 
@@ -81,7 +92,46 @@ def shipment_detail(sid):
     except PermissionError:
         abort(403)
     transporters = User.query.filter_by(role="transporter", is_active=True).order_by(User.username.asc()).all()
-    return render_template("sender/shipment_detail.html", shipment=ship, transporters=transporters)
+    wallet = get_or_create_wallet(session["user_id"])
+    escrow = ship.escrow
+    return render_template("sender/shipment_detail.html", shipment=ship, transporters=transporters, wallet=wallet, escrow=escrow)
+
+
+@sender_bp.route("/shipments/<int:sid>/configure-payment", methods=["POST"])
+@web_login_required("sender")
+def configure_payment(sid):
+    try:
+        ship = get_sender_shipment(sid, session["user_id"])
+        invoice_amount = request.form.get("invoice_amount", "")
+        segment_fees = {
+            seg.id: request.form.get(f"segment_fee_{seg.id}", "0.00")
+            for seg in ship.segments
+        }
+        configure_shipment_payments(sid, session["user_id"], invoice_amount, segment_fees)
+        flash("Shipment invoice and transport fees configured.", "success")
+    except LookupError:
+        abort(404)
+    except PermissionError:
+        abort(403)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("sender.shipment_detail", sid=sid))
+
+
+@sender_bp.route("/shipments/<int:sid>/fund-transport", methods=["POST"])
+@web_login_required("sender")
+def fund_transport(sid):
+    idem_key = request.form.get("idempotency_key")
+    try:
+        fund_transport_escrow(sid, session["user_id"], idempotency_key=idem_key)
+        flash("Transportation escrow funded and locked.", "success")
+    except LookupError:
+        abort(404)
+    except PermissionError:
+        abort(403)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("sender.shipment_detail", sid=sid))
 
 
 @sender_bp.route("/shipments/<int:sid>/assign", methods=["POST"])

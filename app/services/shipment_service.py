@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 
 from ..extensions import db
 from ..models import Hub, RouteSegment, Shipment, ShipmentEvent, ShipmentItem, TransporterAssignment, User
-from .chain_service import record_shipment_event, verify_shipment_event
+from .chain_service import _anchor_existing_event, build_shipment_event, record_shipment_event, verify_shipment_event
+from .wallet_service import payout_segment_in_tx, release_invoice_escrow_in_tx
 
 SAMPLE_INDIAN_HUBS = [
     ("Mumbai JNPT Port Hub", "Mumbai", "West India"),
@@ -341,19 +342,20 @@ def update_segment_milestone(
             seg.status = "COMPLETED"
             all_done = all(s.status == "COMPLETED" for s in ship.segments)
             ship.status = "AT_HUB" if all_done else "IN_TRANSIT"
+            payout_segment_in_tx(seg, transporter_id)
+        ev = build_shipment_event(
+            shipment_id=ship.id,
+            route_segment_id=seg.id,
+            actor_id=transporter_id,
+            event_type=event_type,
+            description=desc_clean,
+        )
         db.session.commit()
     except Exception:
         db.session.rollback()
         raise
 
-    return record_shipment_event(
-        shipment_id=ship.id,
-        route_segment_id=seg.id,
-        actor_id=transporter_id,
-        event_type=event_type,
-        description=desc_clean,
-        registry=registry,
-    )
+    return _anchor_existing_event(ev, registry=registry)
 
 
 def list_receiver_shipments(receiver_id: int) -> list[Shipment]:
@@ -399,16 +401,17 @@ def confirm_shipment_delivery(
 
     try:
         ship.status = "DELIVERED"
+        release_invoice_escrow_in_tx(ship)
+        ev = build_shipment_event(
+            shipment_id=ship.id,
+            actor_id=receiver_id,
+            event_type="DeliveryConfirmed",
+            description=desc,
+        )
         db.session.commit()
     except Exception:
         db.session.rollback()
         raise
 
-    record_shipment_event(
-        shipment_id=ship.id,
-        actor_id=receiver_id,
-        event_type="DeliveryConfirmed",
-        description=desc,
-        registry=registry,
-    )
+    _anchor_existing_event(ev, registry=registry)
     return ship

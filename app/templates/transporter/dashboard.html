@@ -3,6 +3,10 @@
 {% block page_title %}Transporter Portal Dashboard{% endblock %}
 
 {% block content %}
+<div class="alert alert-warning py-2 small fw-semibold mb-3">
+  <i class="bi bi-info-circle me-1"></i>SIMULATED PAYMENT — NO REAL MONEY INVOLVED &middot; Wallet Balance: <strong>{{ "%.2f"|format(wallet.balance) }} {{ wallet.currency }}</strong> &middot; Total Earnings: <strong>{{ "%.2f"|format(total_earnings) }} {{ wallet.currency }}</strong>
+</div>
+
 <div class="row g-3 mb-4">
   <div class="col-md-4">
     <div class="card p-3">
@@ -35,6 +39,7 @@
           <th>Source Hub &rarr; Destination Hub</th>
           <th>Assignment Status</th>
           <th>Segment Status</th>
+          <th>Fee / Payout</th>
           <th>Assigned</th>
           <th></th>
         </tr>
@@ -53,13 +58,39 @@
             </span>
           </td>
           <td><span class="badge bg-secondary-subtle text-secondary">{{ seg.status }}</span></td>
+          <td class="small">
+            {{ "%.2f"|format(seg.transport_fee or 0) }}
+            <span class="badge {% if seg.payment_status == 'PAID' %}bg-success{% else %}bg-secondary-subtle text-secondary{% endif %}">{{ seg.payment_status }}</span>
+          </td>
           <td class="small text-muted">{{ a.assigned_at.strftime('%Y-%m-%d %H:%M') if a.assigned_at else '—' }}</td>
           <td class="text-end">
             <a href="{{ url_for('transporter.assignment_detail', aid=a.id) }}" class="btn btn-outline-primary btn-sm">Open</a>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="7" class="text-center text-muted py-4">No assignments yet.</td></tr>
+        <tr><td colspan="8" class="text-center text-muted py-4">No assignments yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card p-3 mt-4">
+  <h2 class="h6 fw-bold mb-3">Wallet Transaction History</h2>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Balance After</th><th>Description</th></tr></thead>
+      <tbody>
+        {% for txn in wallet_txns %}
+        <tr>
+          <td class="small text-muted">{{ txn.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+          <td><span class="badge bg-success-subtle text-success">{{ txn.txn_type }}</span></td>
+          <td class="fw-semibold">{{ "%.2f"|format(txn.amount) }}</td>
+          <td>{{ "%.2f"|format(txn.balance_after) }}</td>
+          <td class="small">{{ txn.description }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-center text-muted py-3">No wallet transactions yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
